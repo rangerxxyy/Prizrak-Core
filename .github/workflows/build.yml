@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with final notes' && 'v1.19.35-r2' || '' }}
+  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Update r1 release description and publish r2 beta' && 'v1.19.35-r2' || '' }}
 
 jobs:
   build:
@@ -319,7 +319,7 @@ jobs:
         if-no-files-found: error
 
   publish-r2-beta:
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with final notes' }}
+    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Update r1 release description and publish r2 beta' }}
     needs: [build, kroha]
     runs-on: ubuntu-latest
     permissions:
@@ -356,9 +356,20 @@ jobs:
           * Hysteria2 lifecycle and destination regression tests, local TLS/Salamander/Gecko/Brutal integration tests, and router builds with QEMU smoke tests.
           * Preserve QUIC handshake profiles, TLS/ECH, congestion control, port hopping and existing protocol compatibility.
           NOTES
+          gh release create v1.19.35-r2 "${assets[@]}" sha256sums.txt version.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title v1.19.35-r2 --notes-file /tmp/r2-notes.md --prerelease --latest=false
+
+  update-r1-description:
+    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Update r1 release description and publish r2 beta' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Edit stable release notes only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           cat > /tmp/r1-notes.md <<'NOTES'
-          **Prizrak-Core** — a mihomo (Clash.Meta) core build for Prizrak-Box.
-          
           ## What's Changed
           * 02415211 feat: allow disable redir-host mapping in fake-ip mode (#3496) by @i40e
           * 72214858 feat: allow configuring XHTTP HTTP/2 stream receive window (#3331) by @塵
@@ -397,10 +408,5 @@ jobs:
           * a2a717c4 chore: enable wasm compiler engine on android by @MiaM1ku
           * a9e5c456 chore: adjust randomization weights by @wwqgtxx
           * e13f0f18 chore: update mieru version (#3514) by @enfein
-          
-          **Full Changelog**: https://github.com/rangerxxyy/Prizrak-Core/compare/v1.19.34-r4...v1.19.35-r1
-          
-          Checksums of every asset of this release: `sha256sums.txt`.
           NOTES
           gh release edit v1.19.35-r1 --repo "$GITHUB_REPOSITORY" --notes-file /tmp/r1-notes.md
-          gh release create v1.19.35-r2 "${assets[@]}" sha256sums.txt version.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title v1.19.35-r2 --notes-file /tmp/r2-notes.md --prerelease --latest=false
