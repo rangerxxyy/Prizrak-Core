@@ -1,0 +1,80 @@
+name: QUIC performance
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/quic-performance.yml'
+      - 'transport/tuic/**'
+      - 'adapter/outbound/hysteria2*.go'
+      - 'adapter/outbound/idle.go'
+      - 'common/lru/**'
+      - 'go.mod'
+      - 'go.sum'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quic-performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOMAXPROCS: '1'
+      BASELINE_SHA: 30df581f62fb8f51889cd4bb9f5e7350c9c04837
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-download-base-url: 'https://github.com/MetaCubeX/go/releases/download/build'
+          go-version: '1.26'
+      - name: Prepare identical benchmark on r1 and current revision
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin refs/tags/v1.19.35-r1
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$BASELINE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/quic-baseline" "$BASELINE_SHA"
+          cp transport/tuic/v5/frag_benchmark_test.go "$RUNNER_TEMP/quic-baseline/transport/tuic/v5/"
+          mkdir -p "$RUNNER_TEMP/quic-perf"
+          {
+            go version
+            uname -a
+            lscpu
+            echo "baseline=$BASELINE_SHA"
+            echo "candidate=$GITHUB_SHA"
+            echo "GOMAXPROCS=$GOMAXPROCS"
+          } > "$RUNNER_TEMP/quic-perf/environment.txt"
+      - name: Compare TUIC reassembly on the same runner
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/quic-perf"
+          (
+            cd "$RUNNER_TEMP/quic-baseline"
+            go test ./transport/tuic/v5 -run '^$' -bench '^BenchmarkQUICReassembly$' -benchmem -cpu=1 -count=5 -benchtime=200ms
+          ) | tee "$out/tuic-r1.txt"
+          go test ./transport/tuic/v5 -run '^$' -bench '^BenchmarkQUICReassembly$' -benchmem -cpu=1 -count=5 -benchtime=200ms | tee "$out/tuic-current.txt"
+          go test ./adapter/outbound -run '^$' -bench '^BenchmarkHysteria2Destination$' -benchmem -cpu=1 -count=5 -benchtime=200ms | tee "$out/hy2-current.txt"
+      - name: Check concurrency regressions
+        env:
+          CGO_ENABLED: '1'
+          GOMAXPROCS: '4'
+        run: |
+          set -euo pipefail
+          go test -race ./transport/tuic/v5 -run '^TestDeFragger' -count=3 -timeout=5m | tee "$RUNNER_TEMP/quic-perf/tuic-race.txt"
+          go test -race ./adapter/outbound -run '^TestHysteria2(Idle|Destination)' -count=3 -timeout=5m | tee "$RUNNER_TEMP/quic-perf/hy2-race.txt"
+      - name: Archive raw benchmark results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quic-performance
+          path: ${{ runner.temp }}/quic-perf/
+          if-no-files-found: warn

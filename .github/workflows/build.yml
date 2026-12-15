@@ -15,9 +15,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Update r1 release description and publish r2 beta' && 'v1.19.35-r2' || '' }}
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -63,7 +60,6 @@ jobs:
       run: |
         VERSION="${GITHUB_REF_NAME,,}-smart-$(git rev-parse --short HEAD)"
         VERSION="${VERSION//\//-}"
-        if [ -n "$BETA_VERSION" ]; then VERSION="$BETA_VERSION"; fi
         PackageVersion="$(curl -s "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | jq -r '.tag_name' | sed 's/v//g' | awk -F '.' '{$NF = $NF + 1; print}' OFS='.').${VERSION/-/.}"
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "PackageVersion=${PackageVersion}-smart" >> $GITHUB_ENV
@@ -247,7 +243,6 @@ jobs:
       run: |
         VERSION="${GITHUB_REF_NAME,,}-smart-$(git rev-parse --short HEAD)"
         VERSION="${VERSION//\//-}"
-        if [ -n "$BETA_VERSION" ]; then VERSION="$BETA_VERSION"; fi
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "BUILDTIME=$(date)" >> $GITHUB_ENV
         echo "GOTOOLCHAIN=local" >> $GITHUB_ENV
@@ -317,96 +312,3 @@ jobs:
         name: kroha-linux-${{ matrix.target }}
         path: dist/prizrak-kroha-*.gz
         if-no-files-found: error
-
-  publish-r2-beta:
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Update r1 release description and publish r2 beta' }}
-    needs: [build, kroha]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: bin
-          merge-multiple: true
-      - name: Publish explicitly requested beta
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cd bin
-          shopt -s nullglob
-          assets=(prizrak-core-linux-*-v1.19.35-r2.gz prizrak-kroha-linux-*-v1.19.35-r2.gz)
-          test "${#assets[@]}" -eq 9
-          sha256sum "${assets[@]}" > sha256sums.txt
-          cat > /tmp/r2-notes.md <<'NOTES'
-          **Prizrak-Core** — a mihomo (Clash.Meta) core build for Prizrak-Box.
-          
-          > Beta release for testing. The stable release remains v1.19.35-r1.
-          
-          ## What's Changed
-          * c385c34 perf(hysteria2): reuse parsed IP destinations when opening QUIC streams, avoiding redundant IP string conversion and parsing.
-          * d65eed2 perf(tuic): allocate reassembled QUIC datagrams once, reducing buffer growth and copying.
-          
-          ## BUG & Fix
-          * dbe6c71 fix(hysteria2): protect pending TCP and UDP dials from premature idle QUIC session closure; release usage reservations on failed dials.
-          * d65eed2 fix(tuic): discard oversized fragmented UDP packets before exceeding the uint16 packet length.
-          
-          ## Maintenance
-          * Hysteria2 lifecycle and destination regression tests, local TLS/Salamander/Gecko/Brutal integration tests, and router builds with QEMU smoke tests.
-          * Preserve QUIC handshake profiles, TLS/ECH, congestion control, port hopping and existing protocol compatibility.
-          NOTES
-          gh release create v1.19.35-r2 "${assets[@]}" sha256sums.txt version.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title v1.19.35-r2 --notes-file /tmp/r2-notes.md --prerelease --latest=false
-
-  update-r1-description:
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Update r1 release description and publish r2 beta' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Edit stable release notes only
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cat > /tmp/r1-notes.md <<'NOTES'
-          ## What's Changed
-          * 02415211 feat: allow disable redir-host mapping in fake-ip mode (#3496) by @i40e
-          * 72214858 feat: allow configuring XHTTP HTTP/2 stream receive window (#3331) by @塵
-          * c7af25ce feat: add WebSocket support to GOST relay (#3507) by @ztywyj
-          * d569d9eb feat: support optional userkey for Snell v6 outbound (#3460) by @CatMsg
-          
-          ## BUG & Fix
-          * 0976eb6a fix: PROCESS-NAME/PROCESS-PATH rules miss when any process exits during the /proc search on Linux by @SoulOriginal
-          * 100ff73a fix: correct msftncsi hostname typo in default fake-ip-filter (#3481) by @Livy Yao
-          * 12b81d46 fix: use correct format verb for subscription-userinfo parse errors (#3455) by @AaronChen0
-          * 184857ce fix: ss none packet write by @wwqgtxx
-          * 2be2f089 fix: skip expired entries when picking reusable connections for xhttp (#3479) by @Esko Mobius
-          * 30df581f fix: adapt TLS health-check caller and limit release builds to routers by @レンジャー
-          * 4b229ff6 fix: converter keep IPv6 Hysteria2 links with port hopping (#3610) by @AresWei
-          * 4ffa6eea fix: validate websocket upgrade and Hijacker before writing 101 (#3538) by @Iaroslav
-          * 53f61d42 fix: avoid xhttp init panic when the system clock is wrong (#3521) by @Bukely_
-          * 5807ee08 fix: forget in-flight dns lookups on ResetConnection (#3533) by @Abhijeet Chugh
-          * 7e73a944 fix: ShadowTLS v2 not work with X25519MLKEM768 by @wwqgtxx
-          * 87e08489 fix: pass valid rAddrPort in Tailscale SystemPacketListener (#3535) by @Chenx Dust
-          * 88001617 fix: apply ech-opts in tuic outbound dial (#3564) by @Henglie
-          * 8fd76679 fix: decode Hysteria2 URI userinfo in converter (#3575) by @NIKOLYA PRODIGY
-          * af0c8cd6 fix: avoid DIRECT UDP self-loop on source port collision (#3616) by @ayanami-desu
-          * ba0cfd09 fix: reset hysteria defragger when FragCount does not match (#3537) by @Iaroslav
-          * cb807392 fix: keep snell inbound records in sync across read deadlines (#3597) by @Henglie
-          * dd74780d fix: close the outbound when smux options are invalid (#3517) by @lovitus
-          * faf5a5e0 fix: do not cache zero-byte closed connections in sniffer skipList (#3550) by @semanym
-          * fc3bd703 fix: always convert domain to lowercase for rule matching by @wwqgtxx
-          * ffe2bda3 fix: some ipv6 problem in tun by @wwqgtxx
-          
-          ## Maintenance
-          * 39a03b84 chore: do not modify outer ALPN if ECH is used for WSS by @wwqgtxx
-          * 3c0d10a5 chore: adjust internal function by @wwqgtxx
-          * 4c57a4a6 chore: remove unnecessary forwarding code by @wwqgtxx
-          * 4f9a7a00 chore: prepare v1.19.35-r1 release with upstream build and release notes by @レンジャー
-          * 7907040f chore: ignored invalid dns-mode for tun by @wwqgtxx
-          * a2a717c4 chore: enable wasm compiler engine on android by @MiaM1ku
-          * a9e5c456 chore: adjust randomization weights by @wwqgtxx
-          * e13f0f18 chore: update mieru version (#3514) by @enfein
-          NOTES
-          gh release edit v1.19.35-r1 --repo "$GITHUB_REPOSITORY" --notes-file /tmp/r1-notes.md
