@@ -15,6 +15,7 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
     branches:
       - Alpha
+      - release/1.19.35-r1
     tags:
       - "v*"
   pull_request:
@@ -30,7 +31,15 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  RELEASE_VERSION: ${{ (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') && 'v1.19.35-r1' || github.event.inputs.version || '' }}
+  RELEASE_PREVIOUS_VERSION: ${{ (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') && 'v1.19.34-r4' || github.event.inputs.previous_version || '' }}
 jobs:
+  release-tests:
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '') || (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+
   build:
     runs-on: ubuntu-latest
     strategy:
@@ -198,8 +207,8 @@ jobs:
         VERSION="${GITHUB_REF_NAME,,}-smart-$(git rev-parse --short HEAD)"
         VERSION="${VERSION//\//-}"
         PackageVersion="$(curl -s "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | jq -r '.tag_name' | sed 's/v//g' | awk -F '.' '{$NF = $NF + 1; print}' OFS='.').${VERSION/-/.}"
-        if [ -n "${{ github.event.inputs.version }}" ]; then
-          VERSION=${{ github.event.inputs.version }}
+        if [ -n "${{ env.RELEASE_VERSION }}" ]; then
+          VERSION=${{ env.RELEASE_VERSION }}
           PackageVersion="${VERSION#v}"
         fi
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
@@ -363,8 +372,8 @@ jobs:
       run: |
         VERSION="${GITHUB_REF_NAME,,}-smart-$(git rev-parse --short HEAD)"
         VERSION="${VERSION//\//-}"
-        if [ -n "${{ github.event.inputs.version }}" ]; then
-          VERSION=${{ github.event.inputs.version }}
+        if [ -n "${{ env.RELEASE_VERSION }}" ]; then
+          VERSION=${{ env.RELEASE_VERSION }}
         fi
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "BUILDTIME=$(date)" >> $GITHUB_ENV
@@ -438,7 +447,7 @@ jobs:
 
   Upload-Prerelease:
     permissions: write-all
-    if: ${{ github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && !startsWith(github.event_name, 'pull_request') }}
+    if: ${{ github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && !startsWith(github.event_name, 'pull_request') && !(github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') }}
     needs: [build, kroha]
     runs-on: ubuntu-latest
     steps:
@@ -494,24 +503,25 @@ jobs:
         body_path: release.txt
 
   Upload-Release:
-    permissions: write-all
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
-    needs: [build, kroha]
+    permissions:
+      contents: write
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '') || (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') }}
+    needs: [build, kroha, release-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
           fetch-depth: '0'
           fetch-tags: 'true'
 
       - name: Get tags
         run: |
-          echo "CURRENTVERSION=${{ github.event.inputs.version }}" >> $GITHUB_ENV
+          echo "CURRENTVERSION=${{ env.RELEASE_VERSION }}" >> $GITHUB_ENV
           git fetch --tags --force
-          if [ -n "${{ github.event.inputs.previous_version }}" ]; then
-            PREV="${{ github.event.inputs.previous_version }}"
+          if [ -n "${{ env.RELEASE_PREVIOUS_VERSION }}" ]; then
+            PREV="${{ env.RELEASE_PREVIOUS_VERSION }}"
           else
             PREV="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
           fi
@@ -524,8 +534,12 @@ jobs:
         run: |
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
-          git tag ${{ github.event.inputs.version }}
-          git push origin ${{ github.event.inputs.version }}
+          if git rev-parse --verify --quiet "refs/tags/$RELEASE_VERSION" >/dev/null; then
+            test "$(git rev-list -n 1 "$RELEASE_VERSION")" = "$(git rev-parse HEAD)"
+          else
+            git tag "$RELEASE_VERSION"
+            git push origin "refs/tags/$RELEASE_VERSION"
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -583,14 +597,14 @@ jobs:
         uses: softprops/action-gh-release@v3
         if: ${{ success() }}
         with:
-          tag_name: ${{ github.event.inputs.version }}
+          tag_name: ${{ env.RELEASE_VERSION }}
           files: bin/*
           body_path: release.md
 
   Docker:
-    if: ${{ !startsWith(github.event_name, 'pull_request') }}
+    if: ${{ always() && !cancelled() && !startsWith(github.event_name, 'pull_request') && needs.build.result == 'success' && (needs.release-tests.result == 'success' || needs.release-tests.result == 'skipped') }}
     permissions: write-all
-    needs: [build]
+    needs: [build, release-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -618,7 +632,7 @@ jobs:
       # Extract metadata (tags, labels) for Docker
       # https://github.com/docker/metadata-action
       - name: Extract Docker metadata
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ env.RELEASE_VERSION == '' && github.event_name != 'workflow_dispatch' }}
         id: meta_alpha
         uses: docker/metadata-action@v6
         with:
@@ -627,16 +641,16 @@ jobs:
       # Extract metadata (tags, labels) for Docker
       # https://github.com/docker/metadata-action
       - name: Extract Docker metadata
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
+        if: ${{ env.RELEASE_VERSION != '' }}
         id: meta_release
         uses: docker/metadata-action@v6
         with:
           images: '${{ env.REGISTRY }}/${{ github.repository }}'
           tags: |
-            ${{ github.event.inputs.version }}
+            ${{ env.RELEASE_VERSION }}
           flavor: |
             latest=true
-          labels: org.opencontainers.image.version=${{ github.event.inputs.version }}
+          labels: org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
       
       - name: Show files
         run: |
@@ -653,7 +667,7 @@ jobs:
       # Build and push Docker image with Buildx (don't push on PR)
       # https://github.com/docker/build-push-action
       - name: Build and push Docker image
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ env.RELEASE_VERSION == '' && github.event_name != 'workflow_dispatch' }}
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -668,7 +682,7 @@ jobs:
           labels: ${{ steps.meta_alpha.outputs.labels }}
       
       - name: Build and push Docker image
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
+        if: ${{ env.RELEASE_VERSION != '' }}
         uses: docker/build-push-action@v7
         with:
           context: .
