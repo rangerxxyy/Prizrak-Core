@@ -1,58 +1,22 @@
 name: Build
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Tag version to release"
-        required: true
-      previous_version:
-        description: "Previous tag for the changelog (optional; auto-detected if empty)"
-        required: false
   push:
     paths-ignore:
       - "docs/**"
       - "README.md"
       - ".github/ISSUE_TEMPLATE/**"
     branches:
-      - Alpha
-      - release/1.19.35-r1
-    tags:
-      - "v*"
-  pull_request:
-    branches:
-      - Alpha
+      - main
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
   cancel-in-progress: true
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
-env:
-  REGISTRY: ghcr.io
-  RELEASE_VERSION: ${{ (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') && 'v1.19.35-r1' || github.event.inputs.version || '' }}
-  RELEASE_PREVIOUS_VERSION: ${{ (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') && 'v1.19.34-r4' || github.event.inputs.previous_version || '' }}
 jobs:
-  cancel-obsolete-runs:
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1' }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Cancel superseded full test and build runs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for id in 49468022273 49468437615 49468437548 49468432645; do
-            status="$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" || continue
-            if [ "$status" != completed ]; then
-              gh run cancel "$id" --repo "$GITHUB_REPOSITORY" || echo "Run $id may already be cancelling"
-            fi
-          done
-
   build:
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') && github.event.head_commit.message != 'Remove obsolete Alpha prerelease' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -97,10 +61,6 @@ jobs:
         VERSION="${GITHUB_REF_NAME,,}-smart-$(git rev-parse --short HEAD)"
         VERSION="${VERSION//\//-}"
         PackageVersion="$(curl -s "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | jq -r '.tag_name' | sed 's/v//g' | awk -F '.' '{$NF = $NF + 1; print}' OFS='.').${VERSION/-/.}"
-        if [ -n "${{ env.RELEASE_VERSION }}" ]; then
-          VERSION=${{ env.RELEASE_VERSION }}
-          PackageVersion="${VERSION#v}"
-        fi
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "PackageVersion=${PackageVersion}-smart" >> $GITHUB_ENV
       
@@ -253,7 +213,6 @@ jobs:
   # a plain and a UPX-packed binary per target, gzipped like the prizrak-core
   # assets. Its artifacts carry no version.txt: the Docker job reads that file.
   kroha:
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') && github.event.head_commit.message != 'Remove obsolete Alpha prerelease' }}
     name: kroha linux-${{ matrix.target }}
     # Pinned for its UPX: Ubuntu 24.04 ships UPX 4.2.2.
     runs-on: ubuntu-24.04
@@ -277,9 +236,6 @@ jobs:
       run: |
         VERSION="${GITHUB_REF_NAME,,}-smart-$(git rev-parse --short HEAD)"
         VERSION="${VERSION//\//-}"
-        if [ -n "${{ env.RELEASE_VERSION }}" ]; then
-          VERSION=${{ env.RELEASE_VERSION }}
-        fi
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "BUILDTIME=$(date)" >> $GITHUB_ENV
         echo "GOTOOLCHAIN=local" >> $GITHUB_ENV
@@ -349,120 +305,4 @@ jobs:
         name: kroha-linux-${{ matrix.target }}
         path: dist/prizrak-kroha-*.gz
         if-no-files-found: error
-
-  remove-obsolete-prerelease:
-    # One-time cleanup of the existing rolling prerelease.
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/Alpha' && github.event.head_commit.message == 'Remove obsolete Alpha prerelease' }}
-    permissions:
-      contents: write
-    runs-on: ubuntu-latest
-    steps:
-      - name: Delete only Prerelease-Alpha
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          endpoint="repos/$GITHUB_REPOSITORY/releases/482750618"
-          release="$(gh api "$endpoint")"
-          jq -e '.tag_name == "Prerelease-Alpha" and .prerelease == true' <<< "$release" >/dev/null
-          gh api --method DELETE "$endpoint"
-
-  Upload-Release:
-    permissions:
-      contents: write
-    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '') || (github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/release/1.19.35-r1') }}
-    needs: [build, kroha]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: '0'
-          fetch-tags: 'true'
-
-      - name: Get tags
-        run: |
-          echo "CURRENTVERSION=${{ env.RELEASE_VERSION }}" >> $GITHUB_ENV
-          git fetch --tags --force
-          if [ -n "${{ env.RELEASE_PREVIOUS_VERSION }}" ]; then
-            PREV="${{ env.RELEASE_PREVIOUS_VERSION }}"
-          else
-            PREV="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
-          fi
-          if [ -z "$PREV" ]; then
-            PREV="$(git rev-list --max-parents=0 HEAD | tail -n1)"
-          fi
-          echo "PREVERSION=$PREV" >> $GITHUB_ENV
-
-      - name: Tag the release commit
-        run: |
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git config --global user.name "github-actions[bot]"
-          if git rev-parse --verify --quiet "refs/tags/$RELEASE_VERSION" >/dev/null; then
-            test "$(git rev-list -n 1 "$RELEASE_VERSION")" = "$(git rev-parse HEAD)"
-          else
-            git tag "$RELEASE_VERSION"
-            git push origin "refs/tags/$RELEASE_VERSION"
-          fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Generate release notes
-        run: |
-            cp ./.github/genReleaseNote.sh ./
-            bash ./genReleaseNote.sh -v ${PREVERSION}...${CURRENTVERSION}
-            rm ./genReleaseNote.sh
-  
-      - uses: actions/download-artifact@v8
-        with:
-          path: bin/
-          merge-multiple: true
-  
-      - name: Display structure of downloaded files
-        run: ls -R
-        working-directory: bin
-
-      - name: Calculate sha256sums
-        run: |
-          cd bin/
-          find . -maxdepth 1 -type f -not -name sha256sums.txt -printf '%P\n' | sort | xargs sha256sum > sha256sums.txt
-          cat sha256sums.txt
-
-      - name: Add prizrak-kroha to the release notes
-        run: |
-          set -euo pipefail
-          tags=$(sed -nE 's/^KROHA_TAGS="([^"]+)"/\1/p' .github/kroha.sh)
-          mb() { awk -v b="$(stat -c%s "$1")" 'BEGIN { printf "%.1f", b / 1048576 }'; }
-          {
-            echo ""
-            echo "## prizrak-kroha"
-            echo ""
-            echo "A lighter build of this core for routers with little flash: linux arm64, mips-softfloat and mipsle-softfloat. Each \`.gz\` holds one binary, like the prizrak-core assets: \`prizrak-kroha-linux-<arch>-${CURRENTVERSION}.gz\` is the plain binary, \`prizrak-kroha-linux-<arch>-compressed-${CURRENTVERSION}.gz\` the same binary packed with UPX. \`prizrak-kroha -v\` reports \`${CURRENTVERSION}-kroha\`."
-            echo ""
-            echo "Left out: Tailscale, ZeroTier, EasyTier, gVisor (the TUN stacks \`mips\` and \`system\` stay), OpenVPN, MASQUE, Mieru, Sudoku, TrustTunnel, ShadowQUIC, Snell, ShadowsocksR and AnyTLS; a config that uses one of them fails with a \"disabled by ... build tag\" error. Everything else stays, Smart groups included."
-            echo ""
-            echo "Build tags: \`${tags}\`"
-            echo ""
-            echo "The compressed binaries are tested under QEMU only, not on router hardware. UPX unpacks the whole binary into RAM at every start: on routers with little RAM take the plain one."
-            echo ""
-            echo "| Architecture | Plain | Compressed |"
-            echo "| :--- | ---: | ---: |"
-            for arch in arm64 mips-softfloat mipsle-softfloat; do
-              printf '| `%s` | %s MB | %s MB |\n' "$arch" \
-                "$(mb "bin/prizrak-kroha-linux-${arch}-${CURRENTVERSION}.gz")" \
-                "$(mb "bin/prizrak-kroha-linux-${arch}-compressed-${CURRENTVERSION}.gz")"
-            done
-            echo ""
-            echo "Checksums of every asset of this release: \`sha256sums.txt\`."
-          } >> release.md
-          cat release.md
-
-      - name: Upload Release
-        uses: softprops/action-gh-release@v3
-        if: ${{ success() }}
-        with:
-          tag_name: ${{ env.RELEASE_VERSION }}
-          files: bin/*
-          body_path: release.md
 
