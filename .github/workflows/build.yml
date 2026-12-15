@@ -52,7 +52,7 @@ jobs:
           done
 
   build:
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') && github.event.head_commit.message != 'ci: remove automatic Alpha prereleases' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') && github.event.head_commit.message != 'Remove obsolete Alpha prerelease' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -253,7 +253,7 @@ jobs:
   # a plain and a UPX-packed binary per target, gzipped like the prizrak-core
   # assets. Its artifacts carry no version.txt: the Docker job reads that file.
   kroha:
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') && github.event.head_commit.message != 'ci: remove automatic Alpha prereleases' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') && github.event.head_commit.message != 'Remove obsolete Alpha prerelease' }}
     name: kroha linux-${{ matrix.target }}
     # Pinned for its UPX: Ubuntu 24.04 ships UPX 4.2.2.
     runs-on: ubuntu-24.04
@@ -352,7 +352,7 @@ jobs:
 
   remove-obsolete-prerelease:
     # One-time cleanup of the existing rolling prerelease.
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/Alpha' && github.event.head_commit.message == 'ci: remove automatic Alpha prereleases' }}
+    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/Alpha' && github.event.head_commit.message == 'Remove obsolete Alpha prerelease' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
