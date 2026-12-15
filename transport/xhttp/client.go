@@ -158,7 +158,7 @@ func (c *PacketUpWriter) Close() error {
 // NewTransport builds the XHTTP round tripper. h2Flow is the xhttp-opts
 // h2-flow block: in h2 mode it can put the HTTP/2 flow governor on dialed
 // connections and set the HTTP/2 receive windows; h3 and http/1.1 ignore it.
-func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFunc, alpn []string, keepAlivePeriod time.Duration, h2Flow *H2FlowOptions) http.RoundTripper {
+func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFunc, alpn []string, keepAlivePeriod time.Duration, h2Flow *H2FlowOptions, h2MaxReceiveBufferPerStream ...int) http.RoundTripper {
 	if len(alpn) == 1 && alpn[0] == "h3" { // `alpn: [h3]` means using h3 mode
 		if keepAlivePeriod == 0 {
 			keepAlivePeriod = QuicgoH3KeepAlivePeriod
@@ -214,6 +214,10 @@ func NewTransport(dialRaw DialRawFunc, wrapTLS WrapTLSFunc, dialQUIC DialQUICFun
 		SendPingTimeout: keepAlivePeriod,
 	}
 	h2Flow.apply(http2Config)
+	// The optional upstream setting overrides the stream window without disabling h2-flow.
+	if len(h2MaxReceiveBufferPerStream) != 0 {
+		http2Config.MaxReceiveBufferPerStream = h2MaxReceiveBufferPerStream[0]
+	}
 	governed := h2Flow.governed()
 	return &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
