@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with commit titles' && 'v1.19.35-r2' || '' }}
+  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with final notes' && 'v1.19.35-r2' || '' }}
 
 jobs:
   build:
@@ -319,7 +319,7 @@ jobs:
         if-no-files-found: error
 
   publish-r2-beta:
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with commit titles' }}
+    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with final notes' }}
     needs: [build, kroha]
     runs-on: ubuntu-latest
     permissions:
@@ -355,10 +355,6 @@ jobs:
           ## Maintenance
           * Hysteria2 lifecycle and destination regression tests, local TLS/Salamander/Gecko/Brutal integration tests, and router builds with QEMU smoke tests.
           * Preserve QUIC handshake profiles, TLS/ECH, congestion control, port hopping and existing protocol compatibility.
-          
-          **Full Changelog**: https://github.com/rangerxxyy/Prizrak-Core/compare/v1.19.35-r1...v1.19.35-r2
-          
-          Checksums of every binary asset: `sha256sums.txt`.
           NOTES
           cat > /tmp/r1-notes.md <<'NOTES'
           **Prizrak-Core** — a mihomo (Clash.Meta) core build for Prizrak-Box.
