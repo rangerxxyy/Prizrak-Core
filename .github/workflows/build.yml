@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta by rangerxxy' && 'v1.19.35-r2' || '' }}
+  BETA_VERSION: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with concise notes' && 'v1.19.35-r2' || '' }}
 
 jobs:
   build:
@@ -319,7 +319,7 @@ jobs:
         if-no-files-found: error
 
   publish-r2-beta:
-    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta by rangerxxy' }}
+    if: ${{ github.event_name == 'push' && github.repository == 'rangerxxyy/Prizrak-Core' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish v1.19.35-r2 beta with concise notes' }}
     needs: [build, kroha]
     runs-on: ubuntu-latest
     permissions:
@@ -345,12 +345,12 @@ jobs:
           > Beta release for testing. The stable release remains v1.19.35-r1.
           
           ## What's Changed
-          * c385c34 perf(hysteria2): reuse parsed IP destinations when opening QUIC streams, avoiding redundant IP string conversion and parsing. by rangerxxy
-          * d65eed2 perf(tuic): allocate reassembled QUIC datagrams once, reducing buffer growth and copying. by rangerxxy
+          * Reuse parsed IP destinations when opening QUIC streams, avoiding redundant IP string conversion and parsing — by rangerxxy.
+          * Allocate reassembled QUIC datagrams once, reducing buffer growth and copying — by rangerxxy.
           
           ## BUG & Fix
-          * dbe6c71 fix(hysteria2): protect pending TCP and UDP dials from premature idle QUIC session closure; release usage reservations on failed dials. by rangerxxy
-          * d65eed2 fix(tuic): discard oversized fragmented UDP packets before exceeding the uint16 packet length. by rangerxxy
+          * Protect pending TCP and UDP dials from premature idle QUIC session closure; release usage reservations on failed dials — by rangerxxy.
+          * Discard oversized fragmented UDP packets before exceeding the uint16 packet length — by rangerxxy.
           
           ## Maintenance
           * Hysteria2 lifecycle and destination regression tests, local TLS/Salamander/Gecko/Brutal integration tests, and router builds with QEMU smoke tests.
