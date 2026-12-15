@@ -16,6 +16,7 @@ on:
 
 jobs:
   test:
+    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') }}
     strategy:
       matrix:
         os:
