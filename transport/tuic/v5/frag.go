@@ -53,9 +53,13 @@ type deFragger struct {
 	once sync.Once
 }
 
+// The reassembled Packet.SIZE field is uint16.
+const maxReassembledPacketSize = 1<<16 - 1
+
 type packetBag struct {
 	frags []*Packet
 	count uint8
+	size  int
 	mutex sync.Mutex
 }
 
@@ -76,8 +80,7 @@ func (d *deFragger) Feed(m *Packet) *Packet {
 	if m.FRAG_TOTAL <= 1 {
 		return m
 	}
-	if m.FRAG_ID >= m.FRAG_TOTAL {
-		// wtf is this?
+	if m.FRAG_ID >= m.FRAG_TOTAL || len(m.DATA) > maxReassembledPacketSize {
 		return nil
 	}
 	d.once.Do(d.init) // lazy init
@@ -88,22 +91,34 @@ func (d *deFragger) Feed(m *Packet) *Packet {
 		// new message, clear previous state
 		bag.frags = make([]*Packet, m.FRAG_TOTAL)
 		bag.count = 1
+		bag.size = len(m.DATA)
 		bag.frags[m.FRAG_ID] = m
 		return nil
 	}
 	if bag.frags[m.FRAG_ID] != nil {
 		return nil
 	}
+	// Reject an oversized reassembly before retaining another fragment.
+	if len(m.DATA) > maxReassembledPacketSize-bag.size {
+		bag.frags = nil
+		bag.count = 0
+		bag.size = 0
+		d.lru.Delete(m.PKT_ID)
+		return nil
+	}
 	bag.frags[m.FRAG_ID] = m
 	bag.count++
+	bag.size += len(m.DATA)
 	if int(bag.count) != len(bag.frags) {
 		return nil
 	}
 
-	// all fragments received, assemble
-	var data []byte
+	// All fragments received. Allocate the final payload once instead of
+	// repeatedly growing it and copying the already assembled bytes.
+	data := make([]byte, bag.size)
+	offset := 0
 	for _, frag := range bag.frags {
-		data = append(data, frag.DATA...)
+		offset += copy(data[offset:], frag.DATA)
 	}
 	p := *bag.frags[0] // recover from first fragment
 	p.SIZE = uint16(len(data))
@@ -111,6 +126,8 @@ func (d *deFragger) Feed(m *Packet) *Packet {
 	p.FRAG_ID = 0
 	p.FRAG_TOTAL = 1
 	bag.frags = nil
+	bag.count = 0
+	bag.size = 0
 	d.lru.Delete(m.PKT_ID)
 	return &p
 }

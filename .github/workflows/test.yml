@@ -1,22 +1,10 @@
 name: Test
 on:
   workflow_call:
-  push:
-    paths-ignore:
-      - "docs/**"
-      - "README.md"
-      - ".github/ISSUE_TEMPLATE/**"
-    branches:
-      - Alpha
-    tags:
-      - "v*"
-  pull_request:
-    branches:
-      - Alpha
+  workflow_dispatch:
 
 jobs:
   test:
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'release/1.19.35-r1') }}
     strategy:
       matrix:
         os:
