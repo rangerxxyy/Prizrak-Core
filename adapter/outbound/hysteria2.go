@@ -117,9 +117,17 @@ type Hysteria2RealmOption struct {
 	ALPN           []string `proxy:"alpn,omitempty"`
 }
 
+// Preserve hostname precedence and the existing parser for non-IP destinations.
+func hysteria2Destination(metadata *C.Metadata) M.Socksaddr {
+	if metadata.Host == "" && metadata.DstIP.IsValid() {
+		return M.SocksaddrFrom(metadata.DstIP, metadata.DstPort)
+	}
+	return M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort)
+}
+
 func (h *Hysteria2) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
 	h.beginUse()
-	c, err := h.client.DialConn(ctx, M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort))
+	c, err := h.client.DialConn(ctx, hysteria2Destination(metadata))
 	if err != nil {
 		h.release()
 		return nil, err

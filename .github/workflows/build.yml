@@ -92,7 +92,8 @@ jobs:
     - name: Hysteria2 regression tests
       if: ${{ matrix.jobs.goarch == 'arm64' }}
       run: |
-        go test ./adapter/outbound -run '^TestHysteria2Idle' -count=1 -timeout=2m
+        go test ./adapter/outbound -run '^TestHysteria2(Idle|Destination)' -count=1 -timeout=2m
+        go test ./adapter/outbound -run '^$' -bench '^BenchmarkHysteria2Destination$' -benchmem -count=3
         go test ./listener/inbound -run '^TestInboundHysteria2_(TLS|Salamander|Gecko|Brutal)$' -count=1 -timeout=5m
 
     - name: Update CA
