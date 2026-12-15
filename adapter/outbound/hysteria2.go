@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	N "github.com/metacubex/mihomo/common/net"
@@ -30,18 +30,24 @@ import (
 const minHopInterval = 5
 const defaultHopInterval = 30
 
+type hysteria2SessionClient interface {
+	DialConn(context.Context, M.Socksaddr) (net.Conn, error)
+	ListenPacket(context.Context) (net.PacketConn, error)
+	CloseWithError(error) error
+}
+
 type Hysteria2 struct {
 	*Base
 
 	option *Hysteria2Option
-	client *hysteria2.Client
+	client hysteria2SessionClient
 
-	// For CloseIdle: connections open through the client, and when one was
-	// last asked for (set before the dial, so one in progress counts as use).
-	open    atomic.Int64
-	lastUse atomic.Int64
-	// idleClosed: CloseIdle closed the session and nothing has dialed since.
-	idleClosed atomic.Bool
+	// Reserve a usage slot before dialing. Keep the idle close and usage
+	// accounting under one lock, without serializing active network dials.
+	usageMu    sync.Mutex
+	open       int
+	lastUse    time.Time
+	idleClosed bool
 }
 
 type Hysteria2Option struct {
@@ -112,13 +118,12 @@ type Hysteria2RealmOption struct {
 }
 
 func (h *Hysteria2) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
-	h.lastUse.Store(time.Now().UnixNano())
-	h.idleClosed.Store(false)
+	h.beginUse()
 	c, err := h.client.DialConn(ctx, M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort))
 	if err != nil {
+		h.release()
 		return nil, err
 	}
-	h.open.Add(1)
 	return NewConn(&countedConn{Conn: c, release: h.release}, h), nil
 }
 
@@ -126,30 +131,43 @@ func (h *Hysteria2) ListenPacketContext(ctx context.Context, metadata *C.Metadat
 	if err = h.ResolveUDP(ctx, metadata); err != nil {
 		return nil, err
 	}
-	h.lastUse.Store(time.Now().UnixNano())
-	h.idleClosed.Store(false)
+	h.beginUse()
 	pc, err := h.client.ListenPacket(ctx)
 	if err != nil {
+		h.release()
 		return nil, err
 	}
 	if pc == nil {
+		h.release()
 		return nil, errors.New("packetConn is nil")
 	}
-	h.open.Add(1)
 	return NewPacketConn(N.NewThreadSafePacketConn(&countedPacketConn{PacketConn: pc, release: h.release}), h), nil
 }
 
+func (h *Hysteria2) beginUse() {
+	h.usageMu.Lock()
+	h.open++
+	h.lastUse = time.Now()
+	h.idleClosed = false
+	h.usageMu.Unlock()
+}
+
 func (h *Hysteria2) release() {
-	h.open.Add(-1)
-	h.lastUse.Store(time.Now().UnixNano())
+	h.usageMu.Lock()
+	h.open--
+	h.lastUse = time.Now()
+	h.usageMu.Unlock()
 }
 
 // CloseIdle implements C.IdleCloser
 func (h *Hysteria2) CloseIdle(idle time.Duration) {
-	if h.client == nil || h.idleClosed.Load() || h.open.Load() > 0 || time.Since(time.Unix(0, h.lastUse.Load())) < idle {
+	h.usageMu.Lock()
+	defer h.usageMu.Unlock()
+	if h.client == nil || h.idleClosed || h.open != 0 || h.lastUse.IsZero() || time.Since(h.lastUse) < idle {
 		return
 	}
-	h.idleClosed.Store(true)
+	h.idleClosed = true
+	// Exclude new dial reservations until the old session has been closed.
 	log.Debugln("[Hysteria2] %s: closing the idle session", h.Name())
 	_ = h.client.CloseWithError(errIdleSession)
 }

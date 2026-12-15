@@ -89,6 +89,12 @@ jobs:
         go test ./transport/tuic/v5 -run '^TestDeFragger' -count=1
         go test ./transport/tuic/v5 -run '^$' -bench '^BenchmarkDeFraggerFeed$' -benchmem -count=3
 
+    - name: Hysteria2 regression tests
+      if: ${{ matrix.jobs.goarch == 'arm64' }}
+      run: |
+        go test ./adapter/outbound -run '^TestHysteria2Idle' -count=1 -timeout=2m
+        go test ./listener/inbound -run '^TestInboundHysteria2_(TLS|Salamander|Gecko|Brutal)$' -count=1 -timeout=5m
+
     - name: Update CA
       run: |
         sudo apt-get update && sudo apt-get install ca-certificates
