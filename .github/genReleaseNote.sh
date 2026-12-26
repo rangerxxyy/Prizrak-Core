@@ -32,4 +32,4 @@ echo "## Maintenance" >> release.md
 git log --pretty=format:"* %h %s by @%an" --grep="^chore\|^docs\|^refactor" -i $version_range | sort -f | uniq >> release.md
 echo "" >> release.md
 
-echo "**Full Changelog**: https://github.com/legiz-ru/Prizrak-Core/compare/$version_range" >> release.md
+echo "**Full Changelog**: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-legiz-ru/Prizrak-Core}/compare/$version_range" >> release.md
