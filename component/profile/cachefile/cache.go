@@ -28,6 +28,10 @@ var (
 // CacheFile store and update the cache file
 type CacheFile struct {
 	DB *bbolt.DB
+
+	fakeIpOnce   sync.Once
+	fakeIpStore  *FakeIpStore
+	fakeIpStore6 *FakeIpStore
 }
 
 func (c *CacheFile) SetSelected(group, selected string) {

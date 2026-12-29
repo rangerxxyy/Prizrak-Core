@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/metacubex/mihomo/component/profile/cachefile"
+	"github.com/metacubex/mihomo/log"
 
 	"go4.org/netipx"
 )
@@ -132,6 +133,9 @@ func (p *Pool) StoreState() {
 		s.PutByHost(offsetKey, p.offset)
 		if p.cycle {
 			s.PutByHost(cycleKey, p.offset)
+		}
+		if err := s.cache.Sync(); err != nil {
+			log.Warnln("[FakeIP] save pool state failed: %s", err.Error())
 		}
 	}
 }
