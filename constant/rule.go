@@ -18,6 +18,7 @@ const (
 	SrcIPCIDR
 	IPSuffix
 	SrcIPSuffix
+	SrcMAC
 	SrcPort
 	DstPort
 	InPort
@@ -74,6 +75,8 @@ func (rt RuleType) String() string {
 		return "IPSuffix"
 	case SrcIPSuffix:
 		return "SrcIPSuffix"
+	case SrcMAC:
+		return "SrcMAC"
 	case SrcPort:
 		return "SrcPort"
 	case DstPort:

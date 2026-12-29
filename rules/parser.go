@@ -47,6 +47,8 @@ func ParseRule(tp, payload, target string, params []string, subRules map[string]
 		parsed, parseErr = RC.NewIPSuffix(payload, target, isSrc, noResolve)
 	case "SRC-IP-SUFFIX":
 		parsed, parseErr = RC.NewIPSuffix(payload, target, true, true)
+	case "SRC-MAC":
+		parsed, parseErr = RC.NewSrcMAC(payload, target)
 	case "SRC-PORT":
 		parsed, parseErr = RC.NewPort(payload, target, C.SrcPort)
 	case "DST-PORT":
