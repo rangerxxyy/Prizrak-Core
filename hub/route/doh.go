@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
-	"net/netip"
 
 	"github.com/metacubex/mihomo/component/resolver"
 
@@ -48,8 +47,7 @@ func dohHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source, _ := netip.ParseAddrPort(r.RemoteAddr)
-	ctx, cancel := context.WithTimeout(resolver.WithSource(context.Background(), source.Addr()), resolver.DefaultDNSTimeout)
+	ctx, cancel := context.WithTimeout(resolver.WithSourceAddress(context.Background(), r.RemoteAddr), resolver.DefaultDNSTimeout)
 	defer cancel()
 
 	dnsData, err = resolver.RelayDnsPacket(ctx, dnsData, dnsData)

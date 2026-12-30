@@ -25,7 +25,7 @@ type DnsOption struct {
 // DialContext implements C.ProxyAdapter
 func (d *Dns) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
 	left, right := N.Pipe()
-	go resolver.RelayDnsConn(resolver.WithSource(context.Background(), metadata.SrcIP), right, 0)
+	go resolver.RelayDnsConn(clientContext(metadata), right, 0)
 	return NewConn(left, d), nil
 }
 
@@ -36,7 +36,7 @@ func (d *Dns) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.
 		return nil, err
 	}
 
-	ctx, cancel := context.WithCancel(resolver.WithSource(context.Background(), metadata.SrcIP))
+	ctx, cancel := context.WithCancel(clientContext(metadata))
 
 	return NewPacketConn(&dnsPacketConn{
 		response: make(chan dnsPacket, 1),
