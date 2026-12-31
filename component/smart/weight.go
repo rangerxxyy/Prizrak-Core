@@ -266,6 +266,9 @@ func GetTimeDecayWithCache(lastUsedTime int64, now int64, minDecay float64) floa
 }
 
 func identifyConnectionScene(isUDP bool, latency int64, uploadMB, downloadMB, maxUploadRateKB, maxDownloadRateKB, durationMinutes float64) sceneKind {
+	if durationMinutes <= 0 {
+		return sceneWeb
+	}
 	totalRate := (uploadMB + downloadMB) / durationMinutes
 
 	if (isUDP && latency < 150 && durationMinutes > 3 &&
@@ -275,7 +278,7 @@ func identifyConnectionScene(isUDP bool, latency int64, uploadMB, downloadMB, ma
 		(!isUDP && latency < 250 && durationMinutes > 3 &&
 			uploadMB > 0.1 && downloadMB > 0.1 &&
 			uploadMB < 150 && downloadMB < 150 &&
-			(uploadMB/downloadMB > 0.2) && (uploadMB/downloadMB < 5) &&
+			(uploadMB > downloadMB*0.2) && (uploadMB < downloadMB*5) &&
 			maxUploadRateKB > 150 && maxDownloadRateKB > 150 &&
 			totalRate > 0.05 && totalRate < 15) {
 		return sceneInteractive
@@ -289,8 +292,8 @@ func identifyConnectionScene(isUDP bool, latency int64, uploadMB, downloadMB, ma
 
 	if durationMinutes > 1 {
 		downloadThroughput := downloadMB / durationMinutes
-		if (downloadMB > 60 && downloadMB/uploadMB > 3 && maxDownloadRateKB > 2000 && maxDownloadRateKB/maxUploadRateKB > 4 && downloadThroughput > 5) ||
-			(downloadMB > 15 && downloadMB/uploadMB > 3 && maxDownloadRateKB > 1000 && maxDownloadRateKB/maxUploadRateKB > 3 && downloadThroughput > 2) {
+		if (downloadMB > 60 && downloadMB > uploadMB*3 && maxDownloadRateKB > 2000 && maxDownloadRateKB > maxUploadRateKB*4 && downloadThroughput > 5) ||
+			(downloadMB > 15 && downloadMB > uploadMB*3 && maxDownloadRateKB > 1000 && maxDownloadRateKB > maxUploadRateKB*3 && downloadThroughput > 2) {
 			return sceneStreaming
 		}
 	}
@@ -306,7 +309,7 @@ func calculateTrafficFactor(trafficMB, maxRateKB, durationMinutes, historyMaxRat
 	var baseFactor float64
 	switch {
 	case trafficMB < 0.005: // <5KB
-		baseFactor = 0.10 + 0.05*math.Log10(trafficMB/0.001)
+		baseFactor = math.Max(0.05, 0.10+0.05*math.Log10(trafficMB/0.001))
 	case trafficMB < 0.01:
 		baseFactor = 0.18 + 0.08*math.Log10(trafficMB/0.005)
 	case trafficMB < 0.05:

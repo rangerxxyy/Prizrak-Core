@@ -40,10 +40,29 @@ const (
 
 var (
 	asnEvidenceCache xsync.Map[string, *asnEvidenceEntry]
+	hostFailTTLCache xsync.Map[string, time.Duration]
 
 	shardedLocks     [1024]*sync.Mutex
 	shardedLocksOnce sync.Once
 )
+
+// SetHostFailTTL configures the per-group host failure block TTL.
+// A non-positive ttl restores the default HostFailureNodeTTL.
+func (s *Store) SetHostFailTTL(group, config string, ttl time.Duration) {
+	key := config + "\x00" + group
+	if ttl <= 0 {
+		hostFailTTLCache.Delete(key)
+		return
+	}
+	hostFailTTLCache.Store(key, ttl)
+}
+
+func (s *Store) hostFailTTL(group, config string) time.Duration {
+	if ttl, ok := hostFailTTLCache.Load(config + "\x00" + group); ok && ttl > 0 {
+		return ttl
+	}
+	return HostFailureNodeTTL
+}
 
 type asnEvidenceEntry struct {
 	mutex   sync.Mutex
@@ -1224,7 +1243,8 @@ func (s *Store) UpdateHostStatus(group, config, wildcardTarget string, metadata 
 		host = metadata.Host
 	}
 
-	blockTTL := HostFailureNodeTTL
+	defaultBlockTTL := s.hostFailTTL(group, config)
+	blockTTL := defaultBlockTTL
 	if ttl > 0 {
 		blockTTL = ttl
 	}
@@ -1419,7 +1439,7 @@ func (s *Store) UpdateHostStatus(group, config, wildcardTarget string, metadata 
 				case count == 4:
 					blockTTL = 4 * time.Hour
 				case count > 4:
-					blockTTL = HostFailureNodeTTL
+					blockTTL = defaultBlockTTL
 				}
 			}
 			codeSet.Nodes[name] = time.Now().Add(blockTTL).Unix()
@@ -1470,7 +1490,7 @@ func (s *Store) UpdateHostStatus(group, config, wildcardTarget string, metadata 
 				case confirmations == 3:
 					blockTTL = 4 * time.Hour
 				default:
-					blockTTL = HostFailureNodeTTL
+					blockTTL = defaultBlockTTL
 				}
 			}
 			codeSet.Nodes[name] = time.Now().Add(blockTTL).Unix()
@@ -1620,8 +1640,12 @@ func (s *Store) CheckHostStatus(group, config string, hostFailLimit int) (map[st
 			continue
 		}
 
+		retryThreshold := s.hostFailTTL(group, config) - hostStatusRetryAfter
+		if retryThreshold < 0 {
+			retryThreshold = 0
+		}
 		for nodeName, nodeEntry := range codeSet.Nodes {
-			if nodeEntry == 0 || nodeEntry-now > int64((HostFailureNodeTTL-hostStatusRetryAfter).Seconds()) {
+			if nodeEntry == 0 || nodeEntry-now > int64(retryThreshold.Seconds()) {
 				continue
 			}
 			h, ok2 := codeSet.NodeHosts[nodeName]
