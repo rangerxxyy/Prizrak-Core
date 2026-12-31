@@ -30,7 +30,7 @@ func (h *ListenerHandler) ShouldHijackDns(targetAddr netip.AddrPort) bool {
 func (h *ListenerHandler) NewConnection(ctx context.Context, conn net.Conn, metadata M.Metadata) error {
 	if h.ShouldHijackDns(metadata.Destination.AddrPort()) {
 		log.Debugln("[DNS] hijack tcp:%s", metadata.Destination.String())
-		return resolver.RelayDnsConn(resolver.WithSourceAddress(ctx, metadata.Source.String()), conn, resolver.DefaultDnsReadTimeout)
+		return resolver.RelayDnsConn(dnsClientContext(ctx, metadata.Source, metadata.Destination, false), conn, resolver.DefaultDnsReadTimeout)
 	}
 	return h.ListenerHandler.NewConnection(ctx, conn, metadata)
 }
@@ -44,7 +44,7 @@ func (h *ListenerHandler) NewPacket(ctx context.Context, key netip.AddrPort, buf
 			RearHeadroom:  network.CalculateRearHeadroom(writer),
 			MTU:           resolver.SafeDnsPacketSize,
 		}
-		go relayDnsPacket(resolver.WithSourceAddress(ctx, metadata.Source.String()), buffer, rwOptions, metadata.Destination, nil, &writer)
+		go relayDnsPacket(dnsClientContext(ctx, metadata.Source, metadata.Destination, true), buffer, rwOptions, metadata.Destination, nil, &writer)
 		return
 	}
 	h.ListenerHandler.NewPacket(ctx, key, buffer, metadata, init)
@@ -96,7 +96,7 @@ func (h *ListenerHandler) NewPacketConnection(ctx context.Context, conn network.
 				}
 				return err
 			}
-			go relayDnsPacket(resolver.WithSourceAddress(ctx, metadata.Source.String()), readBuff, rwOptions, dest, &mutex, &writer)
+			go relayDnsPacket(dnsClientContext(ctx, metadata.Source, dest, true), readBuff, rwOptions, dest, &mutex, &writer)
 		}
 		return nil
 	}
@@ -141,4 +141,12 @@ func (h *ListenerHandler) TypeMutation(typ C.Type) *ListenerHandler {
 	handle := *h
 	handle.ListenerHandler = h.ListenerHandler.TypeMutation(typ)
 	return &handle
+}
+
+func dnsClientContext(ctx context.Context, source, destination M.Socksaddr, udp bool) context.Context {
+	client := resolver.ClientFrom(ctx)
+	client.Source = source.AddrPort()
+	client.Destination = destination.AddrPort()
+	client.UDP = udp
+	return resolver.WithClient(ctx, client)
 }
