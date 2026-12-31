@@ -92,26 +92,11 @@ func init() {
 			hintGrids[c<<2|int(v)][g>>6] |= 1 << (g & 63)
 		}
 	}
-	// Renaming the values of a grid gives a grid, and keeps the cells any
-	// two grids agree on: the cells that tell a grid apart are those of its
-	// class up to renaming. So 12 classes are searched rather than 288
-	// grids, each keyed by its grid renamed to begin 0, 1, 2, 3.
-	quads := make(map[Grid][]uint16, 12)
+	// Equivalent grids share the same distinguishing cells. Only the
+	// values depend on the permutation of the first row.
 	puzzles = make([]uint32, 0, puzzleCount)
 	for g, grid := range Grids {
-		var name [4]uint8
-		for i, v := range grid[:4] {
-			name[v] = uint8(i)
-		}
-		var key Grid
-		for c, v := range grid {
-			key[c] = name[v]
-		}
-		qs, ok := quads[key]
-		if !ok {
-			qs = quadsOf(&grid)
-			quads[key] = qs
-		}
+		qs := quadClasses[classOf(grid)]
 		puzzleStart[g] = uint32(len(puzzles))
 		for _, q := range qs {
 			var p uint32
@@ -125,40 +110,11 @@ func init() {
 	puzzleStart[288] = uint32(len(puzzles))
 }
 
-// quadsOf returns the cells a < b < c < d, as a | b<<4 | c<<8 | d<<12 in
-// ascending order, whose values tell grid apart from every other grid.
-func quadsOf(grid *Grid) (qs []uint16) {
-	for a := uint8(0); a < 16; a++ {
-		for b := a + 1; b < 16; b++ {
-			for c := b + 1; c < 16; c++ {
-				for d := c + 1; d < 16; d++ {
-					s := hintGrids[a<<2|grid[a]]
-					for _, x := range [3]uint8{b, c, d} {
-						s = s.and(&hintGrids[x<<2|grid[x]])
-					}
-					if s.count() == 1 {
-						qs = append(qs, uint16(a)|uint16(b)<<4|uint16(c)<<8|uint16(d)<<12)
-					}
-				}
-			}
-		}
-	}
-	return qs
-}
-
 func (s gridSet) and(t *gridSet) gridSet {
 	for i := range s {
 		s[i] &= t[i]
 	}
 	return s
-}
-
-func (s *gridSet) count() int {
-	n := 0
-	for _, w := range s {
-		n += bits.OnesCount64(w)
-	}
-	return n
 }
 
 // ASCII holds one keyed byte<->grid mapping; it is immutable and may be
@@ -286,4 +242,18 @@ func (d *ASCIIDecoder) Decode(dst, src []byte) (n, used int, err error) {
 		n++
 	}
 	return n, used, nil
+}
+
+//go:generate go test -run ^TestTables$ -update-tables
+
+// classOf normalizes the first row to 0,1,2,3.
+func classOf(grid Grid) (key Grid) {
+	var name [4]uint8
+	for i, v := range grid[:4] {
+		name[v] = uint8(i)
+	}
+	for c, v := range grid {
+		key[c] = name[v]
+	}
+	return
 }
