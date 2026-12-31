@@ -515,7 +515,7 @@ var (
 
 var allDomainKeywords []keywordEntry
 
-func init() {
+var prepareKeywords = sync.OnceFunc(func() {
 	total := len(dnsServiceKeywords) + len(apiServiceKeywords) + len(gameKeywords) +
 		len(communicationKeywords) + len(streamingKeywords)
 	allDomainKeywords = make([]keywordEntry, 0, total)
@@ -534,7 +534,7 @@ func init() {
 	for _, kw := range streamingKeywords {
 		allDomainKeywords = append(allDomainKeywords, keywordEntry{kw, 100})
 	}
-}
+})
 
 func GetModel() *WeightModel {
 	modelOnce.Do(func() {
@@ -952,6 +952,7 @@ func extractDomainTypeFeature(host string) int {
 	}
 
 	// keyword matching, the order of allDomainKeywords decides the priority
+	prepareKeywords()
 	for _, entry := range allDomainKeywords {
 		if strings.Contains(host, entry.keyword) {
 			return entry.category

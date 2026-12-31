@@ -84,7 +84,7 @@ func VerityPublicKeys(publicKeys ...string) error {
 // DecryptBytes decrypt age armor format encrypted data
 // if not the age armor format, return original data
 func DecryptBytes(data []byte, secretKeys ...string) ([]byte, error) {
-	if !strings.HasPrefix(string(data), FileHeader) { // not age armor format
+	if !bytes.HasPrefix(data, []byte(FileHeader)) { // not age armor format
 		return data, nil
 	}
 	var identities []age.Identity
