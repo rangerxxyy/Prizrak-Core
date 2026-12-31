@@ -3,6 +3,7 @@ package sudoku
 import (
 	"errors"
 	"math/bits"
+	"sync"
 
 	"golang.org/x/exp/slices"
 )
@@ -94,20 +95,35 @@ func init() {
 	}
 	// Equivalent grids share the same distinguishing cells. Only the
 	// values depend on the permutation of the first row.
-	puzzles = make([]uint32, 0, puzzleCount)
+	puzzles = make([]uint32, puzzleCount)
+	var quads [288][]uint16
 	for g, grid := range Grids {
-		qs := quadClasses[classOf(grid)]
-		puzzleStart[g] = uint32(len(puzzles))
-		for _, q := range qs {
-			var p uint32
-			for i := 0; i < 4; i++ {
-				c := uint8(q >> (4 * i) & 15)
-				p |= uint32(c<<2|grid[c]) << (8 * i)
-			}
-			puzzles = append(puzzles, p)
-		}
+		quads[g] = quadClasses[classOf(grid)]
+		puzzleStart[g+1] = puzzleStart[g] + uint32(len(quads[g]))
 	}
-	puzzleStart[288] = uint32(len(puzzles))
+	// Compute disjoint output ranges before launching the workers. Eight
+	// chunks cover all 288 grids; no worker appends or changes the offsets.
+	var wg sync.WaitGroup
+	const block = len(quads) / 8
+	for start := 0; start < len(Grids); start += block {
+		start := start
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for g := start; g < start+block; g++ {
+				grid := Grids[g]
+				for j, q := range quads[g] {
+					var p uint32
+					for i := 0; i < 4; i++ {
+						c := uint8(q >> (4 * i) & 15)
+						p |= uint32(c<<2|grid[c]) << (8 * i)
+					}
+					puzzles[int(puzzleStart[g])+j] = p
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (s gridSet) and(t *gridSet) gridSet {
@@ -131,8 +147,10 @@ func NewASCII(key []byte, label string) *ASCII {
 	for i := range a.byteOf {
 		a.byteOf[i] = -1
 	}
-	for b, g := range NewStream(key, label).Perm(288)[:256] {
-		a.grid[b] = uint16(g)
+	var grid [288]uint16
+	fillPermutation(NewStream(key, label), grid[:])
+	for b, g := range grid[:256] {
+		a.grid[b] = g
 		a.byteOf[g] = int16(b)
 	}
 	return a

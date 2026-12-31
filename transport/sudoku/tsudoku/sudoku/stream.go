@@ -27,11 +27,11 @@ func NewStream(key []byte, label string) *Stream {
 
 func (s *Stream) uint32() uint32 {
 	if s.off == sha256.Size {
-		var c [8]byte
-		binary.BigEndian.PutUint64(c[:], s.ctr)
+		// The previous block is exhausted. Reuse its first eight bytes until Sum.
+		binary.BigEndian.PutUint64(s.buf[:8], s.ctr)
 		s.ctr++
 		s.mac.Reset()
-		s.mac.Write(c[:])
+		s.mac.Write(s.buf[:8])
 		s.mac.Sum(s.buf[:0])
 		s.off = 0
 	}
@@ -55,12 +55,16 @@ func (s *Stream) Intn(n int) int {
 // to 1, swap p[i] with p[Intn(i+1)].
 func (s *Stream) Perm(n int) []int {
 	p := make([]int, n)
+	fillPermutation(s, p)
+	return p
+}
+
+func fillPermutation[T int | uint16](s *Stream, p []T) {
 	for i := range p {
-		p[i] = i
+		p[i] = T(i)
 	}
-	for i := n - 1; i > 0; i-- {
+	for i := len(p) - 1; i > 0; i-- {
 		j := s.Intn(i + 1)
 		p[i], p[j] = p[j], p[i]
 	}
-	return p
 }

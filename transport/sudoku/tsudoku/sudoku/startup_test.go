@@ -2,6 +2,9 @@ package sudoku
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"sync"
 	"testing"
 )
@@ -41,4 +44,40 @@ func TestConcurrentFirstUse(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// TestGridPermutationCompatibility checks both the public stream and the
+// compact representation against four consecutive permutations from r5.
+func TestGridPermutationCompatibility(t *testing.T) {
+	const want = "28c8d2502a781954272d0359ce1ca0553a6783281b30a37eb39960798e39e2b8"
+	a := NewStream([]byte("compatibility"), "grid")
+	b := NewStream([]byte("compatibility"), "grid")
+	var grid [288]uint16
+	h := sha256.New()
+	for i := 0; i < 4; i++ {
+		fillPermutation(a, grid[:])
+		for j, v := range b.Perm(len(grid)) {
+			if int(grid[j]) != v {
+				t.Fatalf("round %d index %d: compact %d, public %d", i, j, grid[j], v)
+			}
+		}
+		if err := binary.Write(h, binary.BigEndian, grid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); got != want {
+		t.Fatalf("unexpected grid permutation digest: %s", got)
+	}
+}
+
+func BenchmarkSudokuFirstUse(b *testing.B) {
+	key := make([]byte, 32)
+	keys := Keys{Up: key}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		NewASCII(key, "test")
+		NewPackedEncoder(keys, Up, Dense, 0)
+		NewPackedDecoder(keys, Up, Dense)
+		NewDatagrams(keys, Up, Dense)
+	}
 }

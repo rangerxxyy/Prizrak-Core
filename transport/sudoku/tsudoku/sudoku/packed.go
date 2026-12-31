@@ -135,9 +135,7 @@ func (k Keys) of(d Dir) []byte {
 // mapping returns direction d's byte -> grid index mapping: its first 256
 // entries carry bytes, the last 32 are spare grids.
 func (k Keys) mapping(d Dir, label string) (grid [288]uint16) {
-	for i, g := range NewStream(k.of(d), label+[...]string{" up", " down"}[d]).Perm(288) {
-		grid[i] = uint16(g)
-	}
+	fillPermutation(NewStream(k.of(d), label+[...]string{" up", " down"}[d]), grid[:])
 	return grid
 }
 
