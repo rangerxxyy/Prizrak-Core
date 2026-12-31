@@ -3,13 +3,37 @@ package provider
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	C "github.com/metacubex/mihomo/constant"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// The subscription cache is process-wide. Close it before removing its
+// home, including on Windows where an open database prevents removal.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "provider-test-")
+	if err != nil {
+		panic(err)
+	}
+	C.SetHomeDir(dir)
+	cache := cachefile.Cache()
+	code := m.Run()
+	if cache.DB != nil {
+		if err := cache.Close(); err != nil {
+			panic(err)
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
+}
 
 // A proxy-provider with fallback-urls reads the subscription, and its
 // subscription-userinfo, from the first address that answers.
@@ -21,7 +45,6 @@ func TestParseProxyProviderFallbackURLs(t *testing.T) {
 }
 
 func testParseProxyProviderFallbackURLs(t *testing.T, asString bool) {
-	C.SetHomeDir(t.TempDir())
 	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("subscription-userinfo", "upload=1; download=1; total=1; expire=1")
 		w.WriteHeader(502)
@@ -33,6 +56,8 @@ func testParseProxyProviderFallbackURLs(t *testing.T, asString bool) {
 	}))
 	defer backup.Close()
 
+	dir, err := os.MkdirTemp(C.Path.HomeDir(), "proxies-")
+	require.NoError(t, err)
 	var fallbackURLs any = []any{backup.URL + "/sub?token=x"}
 	if asString {
 		fallbackURLs = backup.URL + "/sub?token=x"
@@ -41,7 +66,7 @@ func testParseProxyProviderFallbackURLs(t *testing.T, asString bool) {
 		"type":          "http",
 		"url":           main.URL + "/sub?token=x",
 		"fallback-urls": fallbackURLs,
-		"path":          "./proxies/sub.yaml",
+		"path":          filepath.Join(dir, "sub.yaml"),
 	}, nil)
 	require.NoError(t, err)
 	defer p.(*ProxySetProvider).Close()
@@ -56,7 +81,6 @@ func testParseProxyProviderFallbackURLs(t *testing.T, asString bool) {
 }
 
 func TestParseProxyProviderBadFallbackURL(t *testing.T) {
-	C.SetHomeDir(t.TempDir())
 	_, err := ParseProxyProvider("sub", map[string]any{
 		"type":          "http",
 		"url":           "https://example.com/sub",
@@ -67,7 +91,6 @@ func TestParseProxyProviderBadFallbackURL(t *testing.T) {
 
 // Without fallback-urls the provider API shows no lastUrl.
 func TestParseProxyProviderWithoutFallbackHasNoLastURL(t *testing.T) {
-	C.SetHomeDir(t.TempDir())
 	p, err := ParseProxyProvider("sub", map[string]any{"type": "http", "url": "https://example.com/sub"}, nil)
 	require.NoError(t, err)
 	defer p.(*ProxySetProvider).Close()
