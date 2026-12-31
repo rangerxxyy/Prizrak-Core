@@ -64,10 +64,23 @@ func (p *Proxy) Adapter() C.ProxyAdapter {
 	return p.ProxyAdapter
 }
 
+// Sampled results can expire between probes. Derive both answers from
+// the same window instead of mixing a cached verdict with a fresh delay.
+func (s *internalProxyState) status(url string, history []C.DelayHistory) (bool, uint16) {
+	if prof := pingconfig.Lookup(url); prof != nil && prof.Sampling > 1 {
+		if history == nil {
+			history = s.history.Copy()
+		}
+		return pingconfig.WindowStats(history, time.Now(), prof.Window())
+	}
+	return s.alive.Load(), s.history.Last().Delay
+}
+
 // AliveForTestUrl implements C.Proxy
 func (p *Proxy) AliveForTestUrl(url string) bool {
 	if state, ok := p.extra.Load(url); ok {
-		return state.alive.Load()
+		alive, _ := state.status(url, nil)
+		return alive
 	}
 
 	return p.alive.Load()
@@ -87,48 +100,32 @@ func (p *Proxy) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (
 
 // DelayHistory implements C.Proxy
 func (p *Proxy) DelayHistory() []C.DelayHistory {
-	queueM := p.history.Copy()
-	histories := []C.DelayHistory{}
-	for _, item := range queueM {
-		histories = append(histories, item)
+	return copyHistory(p.history)
+}
+
+// Queue.Copy already returns a detached slice. Keep empty arrays in the API.
+func copyHistory(q *queue.Queue[C.DelayHistory]) []C.DelayHistory {
+	if items := q.Copy(); items != nil {
+		return items
 	}
-	return histories
+	return []C.DelayHistory{}
 }
 
 // DelayHistoryForTestUrl implements C.Proxy
 func (p *Proxy) DelayHistoryForTestUrl(url string) []C.DelayHistory {
-	var queueM []C.DelayHistory
-
 	if state, ok := p.extra.Load(url); ok {
-		queueM = state.history.Copy()
+		return copyHistory(state.history)
 	}
-	histories := []C.DelayHistory{}
-	for _, item := range queueM {
-		histories = append(histories, item)
-	}
-	return histories
+	return []C.DelayHistory{}
 }
 
-// ExtraDelayHistories return all delay histories for each test URL
-// implements C.Proxy
+// ExtraDelayHistories returns the history and current verdict for each URL.
 func (p *Proxy) ExtraDelayHistories() map[string]C.ProxyState {
 	histories := map[string]C.ProxyState{}
-
-	p.extra.Range(func(k string, v *internalProxyState) bool {
-		testUrl := k
-		state := v
-
-		queueM := state.history.Copy()
-		var history []C.DelayHistory
-
-		for _, item := range queueM {
-			history = append(history, item)
-		}
-
-		histories[testUrl] = C.ProxyState{
-			Alive:   state.alive.Load(),
-			History: history,
-		}
+	p.extra.Range(func(url string, state *internalProxyState) bool {
+		history := state.history.Copy()
+		alive, _ := state.status(url, history)
+		histories[url] = C.ProxyState{Alive: alive, History: history}
 		return true
 	})
 	return histories
@@ -137,25 +134,12 @@ func (p *Proxy) ExtraDelayHistories() map[string]C.ProxyState {
 // LastDelayForTestUrl return last history record of the specified URL. if proxy is not alive, return the max value of uint16.
 // implements C.Proxy
 func (p *Proxy) LastDelayForTestUrl(url string) (delay uint16) {
-	var maxDelay uint16 = 0xffff
-
-	alive := false
-	var history C.DelayHistory
-
 	if state, ok := p.extra.Load(url); ok {
-		alive = state.alive.Load()
-		if profile := pingconfig.Lookup(url); profile != nil && profile.Sampling > 1 {
-			// judged by the window, as AliveForTestUrl is
-			_, history.Delay = pingconfig.WindowStats(state.history.Copy(), time.Now(), profile.Window())
-		} else {
-			history = state.history.Last()
+		if alive, d := state.status(url, nil); alive && d != 0 {
+			return d
 		}
 	}
-
-	if !alive || history.Delay == 0 {
-		return maxDelay
-	}
-	return history.Delay
+	return 0xffff
 }
 
 // MarshalJSON implements C.ProxyAdapter
