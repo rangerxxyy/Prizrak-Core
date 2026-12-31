@@ -37,6 +37,7 @@ type Pool struct {
 	mux     sync.Mutex
 	ipnet   netip.Prefix
 	store   store
+	quota   int
 }
 
 // Lookup return a fake ip with host
@@ -115,6 +116,7 @@ func (p *Pool) get(host string) netip.Addr {
 	}
 
 	p.store.PutByIP(p.offset, host)
+	p.reserve()
 	return p.offset
 }
 
@@ -122,6 +124,7 @@ func (p *Pool) FlushFakeIP() error {
 	err := p.store.FlushFakeIP()
 	if err == nil {
 		p.cycle = false
+		p.quota = 0
 		p.offset = p.first.Prev()
 	}
 	return err

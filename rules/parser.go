@@ -94,7 +94,7 @@ func ParseRule(tp, payload, target string, params []string, subRules map[string]
 		parsed = RC.NewMatch(target)
 		parseErr = nil
 	default:
-		parseErr = fmt.Errorf("unsupported rule type: %s", tp)
+		parsed, parseErr = parseForkRule(tp, payload, target)
 	}
 
 	if parseErr != nil {

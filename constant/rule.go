@@ -137,7 +137,7 @@ func (rt RuleType) String() string {
 	case NOT:
 		return "NOT"
 	default:
-		return "Unknown"
+		return forkRuleName(rt)
 	}
 }
 

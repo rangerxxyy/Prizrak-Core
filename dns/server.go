@@ -32,7 +32,7 @@ type serverHandler struct {
 
 // ServeDNS implement D.Handler ServeDNS
 func (s serverHandler) ServeDNS(w D.ResponseWriter, r *D.Msg) {
-	msg, err := s.service.ServeMsg(ctxWithSrc(w), r)
+	msg, err := s.service.ServeMsg(clientContext(w, r, s.isUDP), r)
 	if err != nil {
 		m := new(D.Msg)
 		m.SetRcode(r, D.RcodeServerFailure)
@@ -111,7 +111,7 @@ func ReCreateServer(addr string, lc C.InboundListenConfig, service resolver.Serv
 		}
 
 		log.Infoln("DNS server(UDP) listening at: %s", p.LocalAddr().String())
-		server.udpServer = &D.Server{Addr: addr, PacketConn: p, Handler: server.UDPHandler()}
+		server.udpServer = newUDPServer(addr, p, server.UDPHandler())
 		_ = server.udpServer.ActivateAndServe()
 	}()
 
