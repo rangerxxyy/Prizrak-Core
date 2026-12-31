@@ -18,5 +18,5 @@ func TestParseFakeIPRulesSrcIPCIDR(t *testing.T) {
 	require.Len(t, rules, 3)
 
 	_, err = parseFakeIPRules([]string{"IP-CIDR,192.168.1.0/24,real-ip"}, nil)
-	require.ErrorContains(t, err, "only domain-based rules and SRC-IP-CIDR allowed")
+	require.ErrorContains(t, err, "rule type 'IP-CIDR' not supported")
 }
