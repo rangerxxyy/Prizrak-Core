@@ -117,6 +117,8 @@ func (hc *HealthCheck) scheduledCheck() {
 }
 
 func (hc *HealthCheck) setProxies(proxies []C.Proxy) {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
 	hc.proxies = proxies
 }
 
@@ -143,7 +145,14 @@ func (hc *HealthCheck) registerHealthCheckTask(url string, expectedStatus utils.
 	if _, ok := hc.extra[url]; ok {
 		// provider default health check does not set filter
 		if url != hc.url && len(filter) != 0 {
-			splitAndAddFiltersToExtra(filter, hc.extra[url])
+			// Readers may still be compiling the old filters.
+			old := hc.extra[url]
+			next := &extraOption{expectedStatus: old.expectedStatus, filters: make(map[string]struct{}, len(old.filters))}
+			for k := range old.filters {
+				next.filters[k] = struct{}{}
+			}
+			splitAndAddFiltersToExtra(filter, next)
+			hc.extra[url] = next
 		}
 
 		log.Debugln("health check url: %s exists", url)
@@ -184,7 +193,14 @@ func (hc *HealthCheck) check() {
 // run checks the urls; without profiled, the ones a ping-config profile
 // schedules itself are left to their own loop.
 func (hc *HealthCheck) run(single *singledo.Single[struct{}], profiled bool) {
-	if len(hc.proxies) == 0 {
+	hc.mu.Lock()
+	proxies := hc.proxies
+	extra := make(map[string]*extraOption, len(hc.extra))
+	for url, opt := range hc.extra {
+		extra[url] = opt
+	}
+	hc.mu.Unlock()
+	if len(proxies) == 0 {
 		return
 	}
 
@@ -197,14 +213,14 @@ func (hc *HealthCheck) run(single *singledo.Single[struct{}], profiled bool) {
 		// execute default health check
 		option := &extraOption{filters: nil, expectedStatus: hc.expectedStatus}
 		if profiled || pingconfig.Lookup(hc.url) == nil {
-			hc.execute(b, hc.url, id, option)
+			hc.execute(proxies, b, hc.url, id, option)
 		}
 
 		// execute extra health check
-		if len(hc.extra) != 0 {
-			for url, option := range hc.extra {
+		if len(extra) != 0 {
+			for url, option := range extra {
 				if profiled || pingconfig.Lookup(url) == nil {
-					hc.execute(b, url, id, option)
+					hc.execute(proxies, b, url, id, option)
 				}
 			}
 		}
@@ -215,7 +231,7 @@ func (hc *HealthCheck) run(single *singledo.Single[struct{}], profiled bool) {
 	})
 }
 
-func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extraOption) {
+func (hc *HealthCheck) execute(proxies []C.Proxy, b *errgroup.Group, url, uid string, option *extraOption) {
 	url = strings.TrimSpace(url)
 	if len(url) == 0 {
 		log.Debugln("Health Check has been skipped due to testUrl is empty, {%s}", uid)
@@ -228,7 +244,7 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 		timeout = profile.CheckTimeout(hc.timeout)
 	}
 
-	for _, proxy := range hc.proxies {
+	for _, proxy := range proxies {
 		// skip proxies that do not require health check
 		if filterReg != nil {
 			if match, _ := filterReg.MatchString(proxy.Name()); !match {
@@ -249,6 +265,8 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 }
 
 func (hc *HealthCheck) close() {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
 	hc.ctxCancel()
 	pingconfig.Release(hc)
 }
@@ -352,16 +370,28 @@ func (hc *HealthCheck) pingCycle(url string, profile *pingconfig.Profile, rnd *r
 	option := hc.option(url)
 	filterReg, expectedStatus := option.compile()
 
+	hc.mu.Lock()
+	proxies := hc.proxies
+	hc.mu.Unlock()
 	var nodes []C.Proxy
 	keep := map[any]struct{}{}
-	for _, proxy := range hc.proxies {
+	for _, proxy := range proxies {
 		if filterReg != nil {
 			if match, _ := filterReg.MatchString(proxy.Name()); !match {
 				continue
 			}
 		}
 		keep[proxy] = struct{}{}
-		if pingconfig.Claim(hc, proxy, url) {
+		// Serialize the cancellation check and claim with close. Never
+		// hold the lock across proxy methods, timers or network I/O.
+		hc.mu.Lock()
+		if hc.ctx.Err() != nil {
+			hc.mu.Unlock()
+			return
+		}
+		claimed := pingconfig.Claim(hc, proxy, url)
+		hc.mu.Unlock()
+		if claimed {
 			nodes = append(nodes, proxy)
 		}
 	}
