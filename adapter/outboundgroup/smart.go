@@ -250,13 +250,22 @@ func NewSmart(option GroupCommonOption, smartOption SmartOption, emptyFallback C
 		s.sampleRate = smartOption.SampleRate
 	}
 	if smartOption.MaxRetries > 0 {
-		s.maxRetries = min(smartOption.MaxRetries, 20)
+		s.maxRetries = smartOption.MaxRetries
+		if s.maxRetries > 20 {
+			s.maxRetries = 20
+		}
 	}
 	if smartOption.ParallelDials > 0 {
-		s.parallelDials = min(smartOption.ParallelDials, 20)
+		s.parallelDials = smartOption.ParallelDials
+		if s.parallelDials > 20 {
+			s.parallelDials = 20
+		}
 	}
 	if smartOption.DeterministicPrefix > 0 {
-		s.deterministicPrefix = min(smartOption.DeterministicPrefix, 10)
+		s.deterministicPrefix = smartOption.DeterministicPrefix
+		if s.deterministicPrefix > 10 {
+			s.deterministicPrefix = 10
+		}
 	}
 	if smartOption.AllowedWeight > 0 && smartOption.AllowedWeight <= 1 {
 		s.allowedWeight = smartOption.AllowedWeight
