@@ -15,11 +15,13 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
     branches:
       - Alpha
+      - main
     tags:
       - "v*"
   pull_request:
     branches:
       - Alpha
+      - main
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
   cancel-in-progress: true
@@ -28,12 +30,17 @@ permissions:
   contents: write
 
 jobs:
+  router-tests:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
   build:
     runs-on: ubuntu-latest
     strategy:
       matrix:
         jobs:
-          - { goarch: arm64, output: arm64, debian: arm64, rpm: aarch64, pacman: aarch64, test: test }
+          - { goarch: arm64, output: arm64, debian: arm64, rpm: aarch64, pacman: aarch64 }
           - { goarch: mips, gomips: softfloat, output: mips-softfloat }
           - { goarch: mipsle, gomips: softfloat, output: mipsle-softfloat }
     steps:
@@ -67,15 +74,6 @@ jobs:
         echo "CGO_ENABLED=0" >> $GITHUB_ENV
         echo "BUILDTAG=-extldflags --static" >> $GITHUB_ENV
         echo "GOTOOLCHAIN=local" >> $GITHUB_ENV
-
-    - name: Test
-      if: ${{ matrix.jobs.test == 'test' }}
-      run: |
-        export SKIP_CONCURRENT_TEST=1
-        export SKIP_INTEROP_TEST=1
-        go test ./...
-        echo "---test with_gvisor---"
-        go test ./... -tags "with_gvisor" -count=1
 
     - name: Update CA
       run: |
@@ -252,8 +250,8 @@ jobs:
 
   Upload-Prerelease:
     permissions: write-all
-    if: ${{ github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' && !startsWith(github.event_name, 'pull_request') }}
-    needs: [build, kroha]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/Alpha' }}
+    needs: [build, kroha, router-tests]
     runs-on: ubuntu-latest
     steps:
     - name: Download all workflow run artifacts
@@ -310,7 +308,7 @@ jobs:
   Upload-Release:
     permissions: write-all
     if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
-    needs: [build, kroha]
+    needs: [build, kroha, router-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
