@@ -293,6 +293,9 @@ dns:
     # Source rules match DNS client metadata
     - SRC-MAC,aa:bb:cc:dd:ee:ff,real-ip
     - SRC-IP-CIDR,192.168.1.50/32,real-ip
+    - SRC-MARK,0x100,real-ip # Conntrack mark
+    - DSCP,46,real-ip # UDP DNS packet DSCP (0-63)
+    # See docs/fake-ip-filter.md for details
     - MATCH,fake-ip # 最后 fake-ip or real-ip
 
   # 配置fake-ip-filter的匹配模式，默认为blacklist，即如果匹配成功不返回fake-ip
