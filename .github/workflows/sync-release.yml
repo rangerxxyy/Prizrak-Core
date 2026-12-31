@@ -1,0 +1,85 @@
+name: Sync Upstream Release
+
+on:
+  schedule:
+    # Check for new upstream releases every hour
+    - cron: "13 * * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream release tag to sync (empty = latest release)"
+        required: false
+
+concurrency:
+  group: "${{ github.workflow }}"
+  cancel-in-progress: false
+
+jobs:
+  sync-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout Meta
+        uses: actions/checkout@v6
+        with:
+          ref: Meta
+          fetch-depth: 0
+
+      - name: Resolve upstream release tag
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            TAG="$INPUT_VERSION"
+          else
+            TAG="$(gh api repos/MetaCubeX/mihomo/releases/latest --jq .tag_name)"
+          fi
+
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::Could not determine upstream release tag"
+            exit 1
+          fi
+
+          RV_TAG="${TAG}-rv"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "rv_tag=$RV_TAG" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --tags origin "refs/tags/${RV_TAG}" >/dev/null 2>&1; then
+            echo "already_released=true" >> "$GITHUB_OUTPUT"
+            echo "Fork already has tag ${RV_TAG}, skipping"
+          else
+            echo "already_released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync Meta with upstream release
+        if: steps.upstream.outputs.already_released != 'true'
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/MetaCubeX/mihomo.git
+          git fetch upstream "+refs/tags/${TAG}:refs/tags/${TAG}"
+          git checkout -B Meta origin/Meta
+
+          if ! git merge --no-edit "refs/tags/${TAG}"; then
+            git merge --abort || true
+            echo "::error::Merge conflict while syncing Meta with upstream ${TAG}; resolve manually"
+            exit 1
+          fi
+
+          git push origin HEAD:refs/heads/Meta
+          git push origin "refs/tags/${TAG}"
+
+      - name: Trigger fork release
+        if: steps.upstream.outputs.already_released != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RV_TAG: ${{ steps.upstream.outputs.rv_tag }}
+        run: |
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref Meta -f "version=${RV_TAG}"
