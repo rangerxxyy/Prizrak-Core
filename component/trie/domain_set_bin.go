@@ -62,6 +62,7 @@ func ReadDomainSetBin(r io.Reader) (ds *DomainSet, err error) {
 	}
 
 	ds = &DomainSet{}
+	var block [4096]byte
 	var length int64
 
 	// leaves
@@ -73,11 +74,8 @@ func ReadDomainSetBin(r io.Reader) (ds *DomainSet, err error) {
 		return nil, errors.New("length is invalid")
 	}
 	ds.leaves = make([]uint64, length)
-	for i := int64(0); i < length; i++ {
-		err = binary.Read(r, binary.BigEndian, &ds.leaves[i])
-		if err != nil {
-			return nil, err
-		}
+	if err = readBitmapWords(r, ds.leaves, block[:]); err != nil {
+		return nil, err
 	}
 
 	// labelBitmap
@@ -89,11 +87,8 @@ func ReadDomainSetBin(r io.Reader) (ds *DomainSet, err error) {
 		return nil, errors.New("length is invalid")
 	}
 	ds.labelBitmap = make([]uint64, length)
-	for i := int64(0); i < length; i++ {
-		err = binary.Read(r, binary.BigEndian, &ds.labelBitmap[i])
-		if err != nil {
-			return nil, err
-		}
+	if err = readBitmapWords(r, ds.labelBitmap, block[:]); err != nil {
+		return nil, err
 	}
 
 	// labels
@@ -112,4 +107,22 @@ func ReadDomainSetBin(r io.Reader) (ds *DomainSet, err error) {
 
 	ds.init()
 	return ds, nil
+}
+
+// Decode in bounded chunks so large rule sets do not require a second full bitmap.
+func readBitmapWords(r io.Reader, dst []uint64, block []byte) error {
+	for len(dst) > 0 {
+		n := len(dst)
+		if n > len(block)/8 {
+			n = len(block) / 8
+		}
+		if _, err := io.ReadFull(r, block[:8*n]); err != nil {
+			return err
+		}
+		for i := 0; i < n; i++ {
+			dst[i] = binary.BigEndian.Uint64(block[i*8:])
+		}
+		dst = dst[n:]
+	}
+	return nil
 }
