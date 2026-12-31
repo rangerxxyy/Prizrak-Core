@@ -70,6 +70,7 @@ const (
 
 	asnDiversityCacheLimit = 4096
 	siteKeyCacheLimit      = 4096 // an evicted site is relearned on its next connection
+	ruleCountCacheTTL      = 5 * time.Minute
 )
 
 const (
@@ -87,12 +88,24 @@ var (
 )
 
 type SmartOption struct {
-	PolicyPriority string  `group:"policy-priority,omitempty"`
-	UseLightGBM    bool    `group:"uselightgbm,omitempty"`
-	CollectData    bool    `group:"collectdata,omitempty"`
-	SampleRate     float64 `group:"sample-rate,omitempty"`
-	PreferASN      bool    `group:"prefer-asn,omitempty"`
-	Tolerance      uint16  `group:"tolerance,omitempty"`
+	PolicyPriority      string  `group:"policy-priority,omitempty"`
+	UseLightGBM         bool    `group:"uselightgbm,omitempty"`
+	CollectData         bool    `group:"collectdata,omitempty"`
+	SampleRate          float64 `group:"sample-rate,omitempty"`
+	PreferASN           bool    `group:"prefer-asn,omitempty"`
+	Tolerance           uint16  `group:"tolerance,omitempty"`
+	MaxRetries          int     `group:"max-retries,omitempty"`
+	ParallelDials       int     `group:"parallel-dials,omitempty"`
+	DeterministicPrefix int     `group:"deterministic-prefix,omitempty"`
+	AllowedWeight       float64 `group:"allowed-weight,omitempty"`
+	MaxDelay            uint16  `group:"max-delay,omitempty"`
+	ConnectThreshold    float64 `group:"connect-threshold,omitempty"`
+	HostFailTTL         string  `group:"host-fail-ttl,omitempty"`
+}
+
+type cachedRuleCount struct {
+	count     int
+	updatedAt time.Time
 }
 
 type Smart struct {
@@ -104,26 +117,33 @@ type Smart struct {
 	cancel context.CancelFunc
 
 	configName     string
-	selected       string
+	selected       atomic.TypedValue[string]
 	testUrl        string
 	testUrlHost    string
 	expectedStatus string
 	disableUDP     bool
 
-	dataCollector  *lightgbm.DataCollector
-	weightModel    *lightgbm.WeightModel
-	policyPriority []priorityRule
-	priorityCache  xsync.Map[string, float64]
-	sampleRate     float64
-	useLightGBM    bool
-	collectData    bool
-	preferASN      bool
-	hostFailLimit  atomic.Int32
-	tolerance      uint16
+	dataCollector       *lightgbm.DataCollector
+	weightModel         *lightgbm.WeightModel
+	policyPriority      []priorityRule
+	priorityCache       xsync.Map[string, float64]
+	sampleRate          float64
+	useLightGBM         bool
+	collectData         bool
+	preferASN           bool
+	hostFailLimit       atomic.Int32
+	tolerance           uint16
+	maxRetries          int
+	parallelDials       int
+	deterministicPrefix int
+	allowedWeight       float64
+	maxDelay            uint16
+	connectThreshold    float64
+	hostFailTTL         time.Duration
 
 	freshNodesGroup singleflight.Group[nodeResult]
 
-	ruleCountCache    xsync.Map[string, int]
+	ruleCountCache    xsync.Map[string, cachedRuleCount]
 	geoSiteCountCache xsync.Map[string, int]
 	asnDiversity      xsync.Map[string, *xsync.Map[string, bool]]
 	asnRule           xsync.Map[string, string]
@@ -203,17 +223,24 @@ func NewSmart(option GroupCommonOption, smartOption SmartOption, emptyFallback C
 			EmptyFallback:  emptyFallback,
 			Providers:      providers,
 		}),
-		testUrl:        option.URL,
-		expectedStatus: option.ExpectedStatus,
-		configName:     configName,
-		disableUDP:     option.DisableUDP,
-		policyPriority: make([]priorityRule, 0),
-		sampleRate:     1,
-		useLightGBM:    smartOption.UseLightGBM,
-		collectData:    smartOption.CollectData,
-		preferASN:      smartOption.PreferASN,
-		tolerance:      smartOption.Tolerance,
-		lossSampler:    tcpstats.NewLossSampler(),
+		testUrl:             option.URL,
+		expectedStatus:      option.ExpectedStatus,
+		configName:          configName,
+		disableUDP:          option.DisableUDP,
+		policyPriority:      make([]priorityRule, 0),
+		sampleRate:          1,
+		useLightGBM:         smartOption.UseLightGBM,
+		collectData:         smartOption.CollectData,
+		preferASN:           smartOption.PreferASN,
+		tolerance:           smartOption.Tolerance,
+		maxRetries:          maxRetries,
+		parallelDials:       parallelDials,
+		deterministicPrefix: deterministicDialPrefix,
+		allowedWeight:       smart.AllowedWeight,
+		maxDelay:            smartOption.MaxDelay,
+		connectThreshold:    connectThreshold,
+		hostFailTTL:         smart.HostFailureNodeTTL,
+		lossSampler:         tcpstats.NewLossSampler(),
 	}
 
 	s.hostFailLimit.Store(int32(s.maxFailedTimes))
@@ -222,12 +249,46 @@ func NewSmart(option GroupCommonOption, smartOption SmartOption, emptyFallback C
 	if smartOption.SampleRate > 0 && smartOption.SampleRate <= 1 {
 		s.sampleRate = smartOption.SampleRate
 	}
+	if smartOption.MaxRetries > 0 {
+		s.maxRetries = smartOption.MaxRetries
+		if s.maxRetries > 20 {
+			s.maxRetries = 20
+		}
+	}
+	if smartOption.ParallelDials > 0 {
+		s.parallelDials = smartOption.ParallelDials
+		if s.parallelDials > 20 {
+			s.parallelDials = 20
+		}
+	}
+	if smartOption.DeterministicPrefix > 0 {
+		s.deterministicPrefix = smartOption.DeterministicPrefix
+		if s.deterministicPrefix > 10 {
+			s.deterministicPrefix = 10
+		}
+	}
+	if smartOption.AllowedWeight > 0 && smartOption.AllowedWeight <= 1 {
+		s.allowedWeight = smartOption.AllowedWeight
+	}
+	if smartOption.ConnectThreshold >= 1.0 && smartOption.ConnectThreshold <= 30.0 {
+		s.connectThreshold = smartOption.ConnectThreshold
+	}
+	if smartOption.HostFailTTL != "" {
+		if d, err := time.ParseDuration(smartOption.HostFailTTL); err == nil && d >= time.Minute && d <= 168*time.Hour {
+			s.hostFailTTL = d
+		} else {
+			log.Warnln("[Smart] Invalid host-fail-ttl [%s], expected duration between 1m and 168h; using default %s", smartOption.HostFailTTL, smart.HostFailureNodeTTL)
+		}
+	}
 
 	if smartOption.PolicyPriority != "" {
 		s.applyPolicyPriority(smartOption.PolicyPriority)
 	}
 
 	s.InitSmart()
+	if s.store != nil {
+		s.store.SetHostFailTTL(s.Name(), s.configName, s.hostFailTTL)
+	}
 
 	return s, nil
 }
@@ -238,7 +299,7 @@ func (s *Smart) GetConfigFilename() string {
 
 func (s *Smart) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {
 	getBatch := func(proxies []C.Proxy, i int, pinned bool) ([]C.Proxy, time.Duration) {
-		begin, end := smartDialBatchBounds(len(proxies), i, pinned)
+		begin, end := smartDialBatchBoundsWith(len(proxies), i, pinned, s.deterministicPrefix, s.parallelDials)
 		if begin == end {
 			return nil, 0
 		}
@@ -256,7 +317,7 @@ func (s *Smart) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, 
 
 	tryDial := func(proxies []C.Proxy, pinned bool, keepPin bool) (C.Conn, error) {
 		var finalErr error
-		for i := 0; i < maxRetries; i++ {
+		for i := 0; i < s.maxRetries; i++ {
 			batch, timeout := getBatch(proxies, i, pinned)
 			if len(batch) == 0 {
 				break
@@ -309,7 +370,7 @@ func (s *Smart) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (
 		proxy := proxies[i]
 		attempts := 1
 		if singleProxyRetry {
-			attempts = maxRetries
+			attempts = s.maxRetries
 		}
 
 		for a := 0; a < attempts; a++ {
@@ -440,7 +501,7 @@ func (s *Smart) dialTimeout(metadata *C.Metadata, proxy C.Proxy, max time.Durati
 	if historyConnectTime <= 0 {
 		return max
 	}
-	timeout := time.Duration(float64(historyConnectTime)*connectThreshold) * time.Millisecond
+	timeout := time.Duration(float64(historyConnectTime)*s.connectThreshold) * time.Millisecond
 	if timeout > max {
 		return max
 	}
@@ -461,9 +522,14 @@ func (s *Smart) groupDialFailed(proxies []C.Proxy, err error) {
 	}
 }
 
-// smartDialBatchBounds returns the dial batch of one iteration, a pinned target is
-// dialed one node at a time so it cannot end up on a second exit.
+// smartDialBatchBounds returns the dial batch of one iteration using default batch sizing.
 func smartDialBatchBounds(total, iteration int, pinned bool) (begin, end int) {
+	return smartDialBatchBoundsWith(total, iteration, pinned, deterministicDialPrefix, parallelDials)
+}
+
+// smartDialBatchBoundsWith returns the dial batch of one iteration, a pinned target is
+// dialed one node at a time so it cannot end up on a second exit.
+func smartDialBatchBoundsWith(total, iteration int, pinned bool, prefix, parallel int) (begin, end int) {
 	if total <= 0 {
 		return 0, 0
 	}
@@ -476,17 +542,23 @@ func smartDialBatchBounds(total, iteration int, pinned bool) (begin, end int) {
 	if total == 1 {
 		return 0, 1
 	}
-	if iteration < deterministicDialPrefix {
+	if parallel <= 0 {
+		parallel = parallelDials
+	}
+	if prefix < 0 {
+		prefix = deterministicDialPrefix
+	}
+	if iteration < prefix {
 		if iteration >= total {
 			return 0, 0
 		}
 		return iteration, iteration + 1
 	}
-	begin = deterministicDialPrefix + (iteration-deterministicDialPrefix)*parallelDials
+	begin = prefix + (iteration-prefix)*parallel
 	if begin >= total {
 		return 0, 0
 	}
-	end = begin + parallelDials
+	end = begin + parallel
 	if end > total {
 		end = total
 	}
@@ -533,9 +605,9 @@ func (s *Smart) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
 		return proxies[0]
 	}
 
-	if s.selected != "" {
+	if selected := s.selected.Load(); selected != "" {
 		for _, p := range proxies {
-			if p.Name() == s.selected {
+			if p.Name() == selected {
 				return p
 			}
 		}
@@ -640,17 +712,17 @@ func (s *Smart) Set(name string) error {
 }
 
 func (s *Smart) ForceSet(name string) {
-	s.selected = name
+	s.selected.Store(name)
 }
 
 func (s *Smart) Now() string {
-	if s.selected != "" {
+	if selected := s.selected.Load(); selected != "" {
 		for _, p := range s.GetProxies(false) {
-			if p.Name() == s.selected {
+			if p.Name() == selected {
 				return p.Name()
 			}
 		}
-		s.selected = ""
+		s.selected.Store("")
 	}
 
 	return "Smart - Select"
@@ -677,16 +749,23 @@ func (s *Smart) MarshalJSON() ([]byte, error) {
 		"all":             all,
 		"testUrl":         s.testUrl,
 		"expectedStatus":  s.expectedStatus,
-		"fixed":           s.selected,
-		"hidden":          s.Hidden(),
-		"icon":            s.Icon(),
-		"emptyFallback":   s.EmptyFallback().Name(),
-		"policy-priority": policyPriorityBuf.String(),
-		"useLightGBM":     s.useLightGBM,
-		"collectData":     s.collectData,
-		"sampleRate":      s.sampleRate,
-		"preferASN":       s.preferASN,
-		"tolerance":       s.tolerance,
+		"fixed":               s.selected.Load(),
+		"hidden":              s.Hidden(),
+		"icon":                s.Icon(),
+		"emptyFallback":       s.EmptyFallback().Name(),
+		"policy-priority":     policyPriorityBuf.String(),
+		"useLightGBM":         s.useLightGBM,
+		"collectData":         s.collectData,
+		"sampleRate":          s.sampleRate,
+		"preferASN":           s.preferASN,
+		"tolerance":           s.tolerance,
+		"maxRetries":          s.maxRetries,
+		"parallelDials":       s.parallelDials,
+		"deterministicPrefix": s.deterministicPrefix,
+		"allowedWeight":       s.allowedWeight,
+		"maxDelay":            s.maxDelay,
+		"connectThreshold":    s.connectThreshold,
+		"hostFailTTL":         s.hostFailTTL.String(),
 	}, s.testUrl))
 }
 
@@ -732,7 +811,7 @@ func (s *Smart) filterProxies(metadata *C.Metadata, wildcardTarget string, names
 		if weights != nil && i < len(weights) {
 			w = weights[i]
 		}
-		if weights != nil && w < smart.AllowedWeight {
+		if weights != nil && w < s.allowedWeight {
 			continue
 		}
 		if wtFailNodes[name] != 0 {
@@ -794,6 +873,13 @@ func (s *Smart) filterProxies(metadata *C.Metadata, wildcardTarget string, names
 	less := func(a, b sortKey) bool {
 		if a.suspected != b.suspected {
 			return !a.suspected
+		}
+		if s.maxDelay > 0 {
+			aOver := a.delay > s.maxDelay
+			bOver := b.delay > s.maxDelay
+			if aOver != bOver {
+				return !aOver
+			}
 		}
 		if hasPriority && a.factor != b.factor {
 			return a.factor > b.factor
@@ -942,9 +1028,9 @@ func (s *Smart) selectProxies(metadata *C.Metadata, proxies []C.Proxy) ([]C.Prox
 		metadata.SmartTarget = smart.SmartTargetKey(s.preferASN, asnNumber, metadata.SmartTarget, wildcardTarget, site, needsASNKey)
 	}
 
-	if s.selected != "" {
+	if selected := s.selected.Load(); selected != "" {
 		for _, p := range proxies {
-			if p.Name() == s.selected {
+			if p.Name() == selected {
 				return []C.Proxy{p}, true, false
 			}
 		}
@@ -1225,12 +1311,12 @@ func (s *Smart) needsASNKey(target, asn string) bool {
 func (s *Smart) ruleEntryCount(ruleType, payload string) int {
 	switch ruleType {
 	case "RuleSet":
-		if count, loaded := s.ruleCountCache.Load(payload); loaded {
-			return count
+		if cached, loaded := s.ruleCountCache.Load(payload); loaded && time.Since(cached.updatedAt) < ruleCountCacheTTL {
+			return cached.count
 		}
 		if rp, ok := tunnel.RuleProviders()[payload]; ok && rp != nil {
 			if count := rp.Count(); count > 0 {
-				s.ruleCountCache.Store(payload, count)
+				s.ruleCountCache.Store(payload, cachedRuleCount{count: count, updatedAt: time.Now()})
 				return count
 			}
 		}
@@ -1602,7 +1688,7 @@ func (s *Smart) recordConnectionStats(metadata *C.Metadata, proxy C.Proxy,
 	// a pinned group and a force-closed connection never reach the host checks, so their
 	// snapshot is not read at all
 	var state targetState
-	if block := metadata.SmartBlock.Load(); s.selected == "" && block != "blocked" && block != "degraded" {
+	if block := metadata.SmartBlock.Load(); s.selected.Load() == "" && block != "blocked" && block != "degraded" {
 		state = s.readTargetState(metadata, proxyName)
 	}
 	adjWeight, isDegraded, checked, blockCode := s.checkNodeQuality(state, metadata, proxy, connQuality{
@@ -1654,11 +1740,11 @@ func (s *Smart) recordConnectionStats(metadata *C.Metadata, proxy C.Proxy,
 		collectedWeight := adjWeight / priorityFactor
 		if isDegraded || failedBlock {
 			// forcefully adjust for abnormal connections so the model can recognize them during training
-			if collectedWeight >= smart.AllowedWeight {
+			if collectedWeight >= s.allowedWeight {
 				collectedWeight = collectedWeight * 0.1
 			} else {
 				if collectedWeight == 0 {
-					collectedWeight = smart.AllowedWeight * rand.Float64()
+					collectedWeight = s.allowedWeight * rand.Float64()
 				}
 			}
 		}
@@ -1983,7 +2069,7 @@ func (s *Smart) readTargetState(metadata *C.Metadata, proxyName string) targetSt
 // record to write; the store and the exit trackers are read by the caller, so this only
 // decides.
 func (s *Smart) checkNodeQuality(state targetState, metadata *C.Metadata, proxy C.Proxy, q connQuality) (float64, bool, bool, int64) {
-	if s.selected != "" {
+	if s.selected.Load() != "" {
 		return q.weight, false, false, 0
 	}
 
@@ -2005,7 +2091,7 @@ func (s *Smart) checkNodeQuality(state targetState, metadata *C.Metadata, proxy 
 		return q.weight, false, false, 0
 	}
 
-	if q.weight > 0 && q.weight < smart.AllowedWeight {
+	if q.weight > 0 && q.weight < s.allowedWeight {
 		return q.weight, true, true, blockCodeLowWeight
 	}
 
@@ -2256,7 +2342,7 @@ func (s *Smart) probeAfterClose(metadata *C.Metadata, proxy C.Proxy, eligible bo
 			return
 		}
 		s.probeThrottle.ClearUnproven(clone.WildcardTarget, nodeName)
-		if s.selected != "" || !lo.ContainsBy(s.GetProxies(false), func(p C.Proxy) bool { return p.Name() == nodeName }) {
+		if s.selected.Load() != "" || !lo.ContainsBy(s.GetProxies(false), func(p C.Proxy) bool { return p.Name() == nodeName }) {
 			return
 		}
 		if _, wtBlocked := s.store.GetHostStatus(s.Name(), s.configName, clone.WildcardTarget, int(s.hostFailLimit.Load()), clone.SmartTarget); wtBlocked {
