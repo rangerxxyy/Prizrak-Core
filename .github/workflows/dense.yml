@@ -35,7 +35,6 @@ jobs:
       - run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags with_gvisor,smart_dense_aot -ldflags "-X github.com/metacubex/mihomo/constant.Version=v1.19.36-r6-dense-test -X github.com/metacubex/mihomo/constant.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) -w -s -buildid=" -o dist/mihomo .
-          dist/mihomo -v
           sha256sum dist/mihomo | tee dist/sha256.txt
           stat -c '%n %s bytes' dist/mihomo
       - uses: actions/upload-artifact@v4
