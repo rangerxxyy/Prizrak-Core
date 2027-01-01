@@ -36,6 +36,7 @@ type keywordEntry struct {
 }
 
 type WeightModel struct {
+	dense      *denseForest
 	model      *leaves.Ensemble
 	transforms *FeatureTransforms
 	lastUpdate time.Time
@@ -588,6 +589,14 @@ func (m *WeightModel) loadModel(path string) error {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
+	if d, tf := tryDense(path); d != nil {
+		m.model = nil
+		m.dense = d
+		m.transforms = tf
+		m.lastUpdate = time.Now()
+		log.Infoln("[Smart] Dense backend active")
+		return nil
+	}
 	model, err := leaves.LGEnsembleFromFile(path, false)
 	if err != nil {
 		return fmt.Errorf("failed to load binary model: %v", err)
@@ -618,6 +627,7 @@ func (m *WeightModel) loadModel(path string) error {
 	}
 
 	m.transforms = transforms
+	m.dense = nil
 	m.model = model
 	m.lastUpdate = time.Now()
 	return nil
@@ -693,10 +703,20 @@ func (m *WeightModel) PredictWeight(input *smart.ModelInput, priorityFactor floa
 	}
 
 	m.mutex.RLock()
+	dense := m.dense
 	model := m.model
 	transforms := m.transforms
 	m.mutex.RUnlock()
 
+	if dense != nil {
+		var buf [MaxFeatureSize]float64
+		features := fillFeatures(input, buf[:0], dense)
+		prediction := dense.predict(transforms, features)
+		if math.IsNaN(prediction) || prediction <= 0 {
+			return smart.CalculateWeight(input, priorityFactor)
+		}
+		return prediction * priorityFactor, true
+	}
 	if model == nil {
 		return smart.CalculateWeight(input, priorityFactor)
 	}
@@ -758,7 +778,9 @@ func hashStringToFloat(s string, buckets int) float64 {
 }
 
 func prepareFeatures(input *smart.ModelInput) []float64 {
-	features := make([]float64, 0, MaxFeatureSize)
+	return fillFeatures(input, make([]float64, 0, MaxFeatureSize), nil)
+}
+func fillFeatures(input *smart.ModelInput, features []float64, dense *denseForest) []float64 {
 
 	uploadMB := input.UploadTotal
 	downloadMB := input.DownloadTotal
@@ -792,19 +814,24 @@ func prepareFeatures(input *smart.ModelInput) []float64 {
 	features = append(features, input.LossRate)
 	features = append(features, input.CumulLossRate)
 
-	asnFeature := extractASNFeature(input.DestIPASN)
-	features = append(features, float64(asnFeature))
-
-	countryFeature := extractGeoIPFeature(input.DestGeoIP)
-	features = append(features, float64(countryFeature))
-
 	var addressFeature int
-	if input.Host != "" {
-		addressFeature = extractDomainTypeFeature(input.Host)
-	} else if input.DestIP != "" {
-		addressFeature = extractIPFeature(input.DestIP)
+	if dense != nil {
+		addressFeature = dense.address(input.Host, input.DestIP)
+		features = append(features, 0, 0, 0)
+	} else {
+		asnFeature := extractASNFeature(input.DestIPASN)
+		features = append(features, float64(asnFeature))
+
+		countryFeature := extractGeoIPFeature(input.DestGeoIP)
+		features = append(features, float64(countryFeature))
+
+		if input.Host != "" {
+			addressFeature = extractDomainTypeFeature(input.Host)
+		} else if input.DestIP != "" {
+			addressFeature = extractIPFeature(input.DestIP)
+		}
+		features = append(features, float64(addressFeature))
 	}
-	features = append(features, float64(addressFeature))
 
 	portFeature := extractPortFeature(input.DestPort)
 	features = append(features, float64(portFeature))
@@ -828,6 +855,9 @@ func prepareFeatures(input *smart.ModelInput) []float64 {
 	connectionTypeFeature := deriveConnectionType(input.DestPort, addressFeature, portFeature)
 	features = append(features, float64(connectionTypeFeature))
 
+	if dense != nil {
+		return features[:MaxFeatureSize]
+	}
 	features = append(features, hashStringToFloat(input.DestIPASN, 500))
 	features = append(features, hashStringToFloat(input.Host, 1000))
 	features = append(features, hashStringToFloat(input.DestIP, 10000))

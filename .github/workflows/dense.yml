@@ -1,0 +1,26 @@
+name: Dense compatibility
+on:
+  push:
+    branches: [exp/v1.4-reliability]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - uses: actions/checkout@v4
+        with:
+          repository: rangerxxyy/Prizrak-SMART
+          ref: 0c4aca2130503272ce2ad0982bb0e0d309dd14fd
+          sparse-checkout: tools/smart-model/v13/finalists
+          path: fixtures
+      - run: |
+          export SMART_FIXTURES="$PWD/fixtures/tools/smart-model/v13/finalists"
+          go test -race -count=1 ./component/smart/lightgbm
+          go test -race -tags smart_dense_aot -count=1 ./component/smart/lightgbm
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags with_low_memory,smart_dense_aot -o /tmp/core .
