@@ -66,7 +66,7 @@ func TestDenseIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			var header [2]uint32
-			if err = binary.Read(f, binary.LittleEndian, &header); err != nil || header[1] != 30 || header[0] != 110000 {
+			if err = binary.Read(f, binary.LittleEndian, &header); err != nil || header[1] != 30 || header[0] < 110000 || header[0] > 1000000 {
 				t.Fatal(header, err)
 			}
 			raw, err := io.ReadAll(f)
@@ -74,13 +74,17 @@ func TestDenseIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for i := 0; i < 110000; i++ {
+			n := int(header[0])
+			if len(raw) != n*31*8 {
+				t.Fatal("truncated vectors")
+			}
+			for i := 0; i < n; i++ {
 				var x [32]float64
 				for j := 0; j < 30; j++ {
 					x[j] = math.Float64frombits(binary.LittleEndian.Uint64(raw[(30*i+j)*8:]))
 				}
 				got := d.dense.predict(d.transforms, x[:])
-				if math.Float64bits(got) != binary.LittleEndian.Uint64(raw[(3300000+i)*8:]) {
+				if math.Float64bits(got) != binary.LittleEndian.Uint64(raw[(n*30+i)*8:]) {
 					t.Fatal(i)
 				}
 			}
@@ -148,6 +152,21 @@ func TestDenseFullInputs(t *testing.T) {
 			b, valid := l.PredictWeight(in, 1.3)
 			if a != b || ok != valid || (a < .4) != (b < .4) {
 				t.Fatal(i, a, b)
+			}
+		}
+	}
+}
+func TestDenseCategories(t *testing.T) {
+	prepareDenseKeywords()
+	d := new(denseForest)
+	for i, k := range allDomainKeywords {
+		for _, host := range []string{"www." + k.keyword + ".test", k.keyword + allDomainKeywords[len(allDomainKeywords)-1-i].keyword, "192.0.2.1", "example.net", "[::1]", "UPPER.Example"} {
+			a, b := d.address(host, ""), extractDomainTypeFeature(host)
+			for _, port := range []uint16{53, 443, 80, 9000, 65535} {
+				p := extractPortFeature(port)
+				if deriveConnectionType(port, a, p) != deriveConnectionType(port, b, p) {
+					t.Fatal(host, port, a, b)
+				}
 			}
 		}
 	}

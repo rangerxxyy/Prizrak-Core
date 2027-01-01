@@ -20,15 +20,9 @@ type denseNode struct {
 type denseForest struct {
 	compiled bool
 	clock    bool
-	cache    struct {
-		sync.Mutex
-		host  string
-		value int
-	}
-
-	roots  []int16
-	nodes  []denseNode
-	values []float64
+	roots    []int16
+	nodes    []denseNode
+	values   []float64
 }
 
 func denseIndex(i, root, base, count, leaves int) (int16, bool) {
@@ -69,6 +63,7 @@ func tryDense(path string) (*denseForest, *FeatureTransforms) {
 	if err != nil || !tf.TransformsEnabled || !tf.IsCompatible() || tf.ValidateTransforms(MaxFeatureSize) != nil {
 		return nil, nil
 	}
+	prepareDenseKeywords()
 	m := &denseForest{roots: make([]int16, 0, 80), nodes: make([]denseNode, 0, 2400), values: make([]float64, 0, 2400)}
 	if hasCompiledDense && os.Getenv("PRIZRAK_SMART_BACKEND") != "flat" {
 		return &denseForest{compiled: true, clock: len(raw) == 112279}, tf
@@ -168,8 +163,25 @@ func (m *denseForest) predict(tf *FeatureTransforms, x []float64) float64 {
 	return sum
 }
 
-// Only the derived connection type consumes the address classification.
-// Do not cache unbounded input or reuse it for another host.
+// Only service categories 100..104 affect deriveConnectionType.
+// Candidate lists retain the global keyword priority even for overlaps.
+var denseKeywords [1024][]int
+var shortKeywords []int
+
+func prefixIndex(s string) int { return (int(s[0])*31 + int(s[1])) & 1023 }
+
+var prepareDenseKeywords = sync.OnceFunc(func() {
+	prepareKeywords()
+	for i, entry := range allDomainKeywords {
+		if len(entry.keyword) < 2 {
+			shortKeywords = append(shortKeywords, i)
+			continue
+		}
+		h := prefixIndex(entry.keyword)
+		denseKeywords[h] = append(denseKeywords[h], i)
+	}
+})
+
 func (m *denseForest) address(host, ip string) int {
 	if host == "" {
 		if ip != "" {
@@ -177,19 +189,50 @@ func (m *denseForest) address(host, ip string) int {
 		}
 		return 0
 	}
-	m.cache.Lock()
-	if m.cache.host == host {
-		v := m.cache.value
-		m.cache.Unlock()
-		return v
+	var lower [255]byte
+	if len(host) > len(lower) {
+		return extractDomainTypeFeature(host)
 	}
-	m.cache.Unlock()
-	v := extractDomainTypeFeature(host)
-	if len(host) <= 255 {
-		m.cache.Lock()
-		m.cache.host = host
-		m.cache.value = v
-		m.cache.Unlock()
+	numeric := true
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c >= 128 || c == ':' || c == '[' {
+			return extractDomainTypeFeature(host)
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c < '0' || c > '9') && c != '.' {
+			numeric = false
+		}
+		lower[i] = c
 	}
-	return v
+	if numeric {
+		return extractDomainTypeFeature(host)
+	}
+	prepareDenseKeywords()
+	best := len(allDomainKeywords)
+	for _, j := range shortKeywords {
+		if strings.Contains(string(lower[:len(host)]), allDomainKeywords[j].keyword) {
+			best = j
+			break
+		}
+	}
+	for i := 0; i+1 < len(host); i++ {
+		h := (int(lower[i])*31 + int(lower[i+1])) & 1023
+		for _, j := range denseKeywords[h] {
+			if j >= best {
+				break
+			}
+			kw := allDomainKeywords[j].keyword
+			if len(host)-i >= len(kw) && string(lower[i:i+len(kw)]) == kw {
+				best = j
+				break
+			}
+		}
+	}
+	if best < len(allDomainKeywords) {
+		return allDomainKeywords[best].category
+	}
+	return 0
 }
