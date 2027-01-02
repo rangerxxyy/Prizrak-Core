@@ -246,7 +246,7 @@ func updateNTP(c *config.NTP) {
 func updateDNS(c *config.DNS, generalIPv6 bool) {
 	if !c.Enable {
 		resolver.DefaultResolver = nil
-		resolver.DefaultHostMapper = nil
+		resolver.SetHostMapper(nil)
 		resolver.DefaultService = nil
 		resolver.ProxyServerHostResolver = nil
 		resolver.DirectHostResolver = nil
@@ -284,14 +284,14 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 	})
 
 	// reuse cache of old host mapper
-	if old := resolver.DefaultHostMapper; old != nil {
+	if old := resolver.HostMapper(); old != nil {
 		m.PatchFrom(old.(*dns.ResolverEnhancer))
 	}
 
 	s := dns.NewService(r, m)
 
 	resolver.DefaultResolver = r
-	resolver.DefaultHostMapper = m
+	resolver.SetHostMapper(m)
 	resolver.DefaultService = s
 	resolver.UseSystemHosts = c.UseSystemHosts
 

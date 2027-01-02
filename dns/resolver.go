@@ -37,6 +37,7 @@ type result struct {
 }
 
 type Resolver struct {
+	refresh               refreshState
 	ipv6                  bool
 	ipv6Timeout           time.Duration
 	main                  []dnsClient
@@ -153,39 +154,35 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 	if len(m.Question) == 0 {
 		return nil, errors.New("should have one question at least")
 	}
-	continueFetch := false
-	defer func() {
-		if continueFetch || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)
-				defer cancel()
-				_, _ = r.exchangeWithoutCache(ctx, m) // ignore result, just for putMsgToCache
-			}()
-		}
-	}()
-
-	q := m.Question[0]
-	domain := msgToDomain(m)
-	msg, expireTime, hit := getMsgFromCache(r.cache, q)
-	if hit {
-		log.Debugln("[DNS] cache hit %s --> %s, expire at %s", domain, msgToLogString(msg), expireTime.Format("2006-01-02 15:04:05"))
-		now := time.Now()
-		if expireTime.Before(now) {
-			setMsgTTL(msg, uint32(1)) // Continue fetch
-			continueFetch = true
-		} else {
-			// updating TTL by subtracting common delta time from each DNS record
-			updateMsgTTL(msg, uint32(time.Until(expireTime).Seconds()))
-		}
-		return
+	if err = ctx.Err(); err != nil {
+		return nil, err
 	}
-	return r.exchangeWithoutCache(ctx, m)
+	scope := r.scope(m)
+	if scope.cacheable {
+		cached, expiry, hit := getMsgFromCache(r.cache, scope.key)
+		if hit && cached != nil {
+			remaining := time.Until(expiry)
+			if remaining > 0 {
+				updateMsgTTL(cached, uint32(remaining.Seconds()))
+				r.schedule(m, scope, remaining)
+			} else {
+				// Never replay an expired negative or authenticated answer.
+				if remaining < -30*time.Second || cached.AuthenticatedData || cached.Rcode != D.RcodeSuccess || len(cached.Answer) == 0 || m.CheckingDisabled || m.IsEdns0() != nil && m.IsEdns0().Do() {
+					return r.exchangeWithoutCache(ctx, m, scope)
+				}
+				setMsgTTL(cached, 1)
+				r.schedule(m, scope, remaining)
+			}
+			cached.Id = m.Id
+			return cached, nil
+		}
+	}
+	return r.exchangeWithoutCache(ctx, m, scope)
 }
 
-// ExchangeWithoutCache a batch of dns request, and it do NOT GET from cache
-func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {
+func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg, s resolution) (msg *D.Msg, err error) {
+	m = m.Copy()
 	q := m.Question[0]
-
 	retryNum := 0
 	retryMax := 3
 	fn := func() (result *D.Msg, err error) {
@@ -201,18 +198,18 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 				return
 			}
 
-			if cache {
-				putMsgToCache(r.cache, q, result)
+			if cache && s.cacheable && s.generation == r.refresh.generation.Load() {
+				putMsgToCache(r.cache, s.key, q, result)
 			}
 		}()
 
 		isIPReq := isIPRequest(q)
 		if isIPReq {
 			cache = true
-			return r.ipExchange(ctx, m)
+			return r.ipExchange(ctx, m, s)
 		}
 
-		if matched := r.matchPolicy(m); len(matched) != 0 {
+		if matched := s.matched; len(matched) != 0 {
 			result, cache, err = batchExchange(ctx, matched, m)
 			return
 		}
@@ -220,7 +217,7 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 		return
 	}
 
-	ch := r.group.DoChan(q.String(), fn)
+	ch := r.group.DoChan(s.key, fn)
 
 	var result singleflight.Result[*D.Msg]
 
@@ -232,26 +229,20 @@ func (r *Resolver) exchangeWithoutCache(ctx context.Context, m *D.Msg) (msg *D.M
 		case result = <-ch: // maybe ctxDone and chFinish in same time, get DoChan's result as much as possible
 			break
 		default:
-			go func() { // start a retrying monitor in background
-				result := <-ch
-				ret, err, shared := result.Val, result.Err, result.Shared
-				if err != nil && !shared && ret.Opcode < retryMax { // retry
-					r.group.DoChan(q.String(), fn)
-				}
-			}()
 			return nil, ctx.Err()
 		}
 	}
 
 	ret, err, shared := result.Val, result.Err, result.Shared
 	if err != nil && !shared && ret.Opcode < retryMax { // retry
-		r.group.DoChan(q.String(), fn)
+		r.group.DoChan(s.key, fn)
 	}
 
 	if err == nil {
 		msg = ret
 		if shared {
 			msg = msg.Copy()
+			msg.Id = m.Id
 		}
 	}
 
@@ -296,13 +287,13 @@ func (r *Resolver) shouldOnlyQueryFallback(m *D.Msg) bool {
 	return false
 }
 
-func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {
-	if matched := r.matchPolicy(m); len(matched) != 0 {
+func (r *Resolver) ipExchange(ctx context.Context, m *D.Msg, s resolution) (msg *D.Msg, err error) {
+	if matched := s.matched; len(matched) != 0 {
 		res := <-r.asyncExchange(ctx, matched, m)
 		return res.Msg, res.Error
 	}
 
-	onlyFallback := r.shouldOnlyQueryFallback(m)
+	onlyFallback := s.onlyFallback
 
 	if onlyFallback {
 		res := <-r.asyncExchange(ctx, r.fallback, m)
@@ -392,6 +383,7 @@ func (r *Resolver) Invalid() bool {
 
 func (r *Resolver) ClearCache() {
 	if r != nil && r.cache != nil {
+		r.refresh.generation.Add(1)
 		r.cache.Clear()
 	}
 }
@@ -401,6 +393,7 @@ func (r *Resolver) ResetConnection() {
 		// The network changed: lookups still in flight went out on the old network and may never be
 		// answered. Forget them before resetting the clients, which can block (DoH waits for clientMu),
 		// so new requests start a fresh lookup right away instead of joining the old ones.
+		r.refresh.generation.Add(1)
 		r.group.Reset()
 		for _, c := range r.main {
 			c.ResetConnection()
@@ -413,6 +406,7 @@ func (r *Resolver) ResetConnection() {
 		}
 		// Forget them again after: a lookup that started while the clients were being reset may be using
 		// a connection from before the change, and requests made after ResetConnection must not join it.
+		r.refresh.generation.Add(1)
 		r.group.Reset()
 	}
 }
