@@ -292,18 +292,14 @@ func fixMetadata(metadata *C.Metadata) {
 	}
 }
 
-func needLookupIP(metadata *C.Metadata) bool {
-	return resolver.MappingEnabled() && metadata.Host == "" && metadata.DstIP.IsValid()
-}
-
 func preHandleMetadata(metadata *C.Metadata) error {
 	// preprocess enhanced-mode metadata
-	if needLookupIP(metadata) {
-		host, exist := resolver.FindHostByIP(metadata.DstIP)
+	if mapper := resolver.HostMapper(); mapper != nil && mapper.MappingEnabled() && metadata.Host == "" && metadata.DstIP.IsValid() {
+		host, exist := mapper.FindHostByIP(metadata.DstIP)
 		if exist {
 			metadata.Host = host
 			metadata.DNSMode = C.DNSMapping
-			if resolver.IsFakeIP(metadata.DstIP) {
+			if mapper.IsFakeIP(metadata.DstIP) {
 				// only clear dstIP if it is confirmed to be a fake IP
 				metadata.DstIP = netip.Addr{}
 				metadata.DNSMode = C.DNSFakeIP
@@ -313,7 +309,7 @@ func preHandleMetadata(metadata *C.Metadata) error {
 			} else if node != nil && node.IsDomain {
 				metadata.Host = node.Domain
 			}
-		} else if resolver.IsFakeIP(metadata.DstIP) {
+		} else if mapper.IsFakeIP(metadata.DstIP) {
 			return fmt.Errorf("fake DNS record %s missing", metadata.DstIP)
 		}
 	} else if node, ok := resolver.DefaultHosts.Search(metadata.Host, true); ok {
@@ -441,20 +437,30 @@ func handleUDPConn(packet C.PacketAdapter) {
 	}
 	fixMetadata(metadata) // fix some metadata not set via metadata.SetRemoteAddr or metadata.SetRemoteAddress
 
-	if err := preHandleMetadata(metadata.Clone()); err != nil { // precheck without modify metadata
-		packet.Drop()
-		log.Debugln("[Metadata PreHandle] error: %s", err)
-		return
-	}
+	if !resolver.IsFakeIP(metadata.DstIP) {
+		if err := preHandleMetadata(metadata.Clone()); err != nil {
+			packet.Drop()
+			log.Debugln("[Metadata PreHandle] error: %s", err)
+			return
+		}
 
+	}
 	key := packet.Key()
 	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
 		sender := newPacketSender()
 		if sniffingEnable && snifferDispatcher.Enable() {
-			return snifferDispatcher.UDPSniff(packet, sender)
+			sender = snifferDispatcher.UDPSniff(packet, sender)
 		}
-		return sender
+		return &pinnedSender{PacketSender: sender}
 	})
+	if owner, ok := sender.(*pinnedSender); ok && !owner.retain(metadata.DstIP) {
+		if !loaded {
+			sender.Close()
+			natTable.Delete(key)
+		}
+		packet.Drop()
+		return
+	}
 	if !loaded {
 		dial := func() (C.PacketConn, C.WriteBackProxy, error) {
 			originMetadata := metadata  // save origin metadata
@@ -465,7 +471,9 @@ func handleUDPConn(packet C.PacketAdapter) {
 				return nil, nil, err
 			}
 
-			_ = preHandleMetadata(metadata) // error was pre-checked
+			if err := preHandleMetadata(metadata); err != nil {
+				return nil, nil, err
+			}
 
 			proxy, rule, err := resolveMetadata(metadata)
 			if err != nil {
@@ -529,6 +537,13 @@ func handleTCPConn(connCtx C.ConnContext) {
 	}
 	fixMetadata(metadata) // fix some metadata not set via metadata.SetRemoteAddr or metadata.SetRemoteAddress
 
+	release, ok := resolver.PinFakeIP(metadata.DstIP)
+	if !ok {
+		return
+	}
+	if release != nil {
+		defer release()
+	}
 	preHandleFailed := false
 	if err := preHandleMetadata(metadata); err != nil {
 		log.Debugln("[Metadata PreHandle] error: %s", err)
@@ -709,7 +724,7 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 					}
 				}
 
-				if ! smart {
+				if !smart {
 					metadata.SmartTarget = ""
 				} else {
 					metadata.SmartBlock.MarkNormal()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	N "github.com/metacubex/mihomo/common/net"
+	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 )
@@ -80,7 +81,9 @@ func (s *packetSender) processPacket(pc C.PacketConn, packet C.PacketAdapter) {
 		originMetadata := metadata  // save origin metadata
 		metadata = metadata.Clone() // don't modify PacketAdapter's metadata
 
-		_ = preHandleMetadata(metadata) // error was pre-checked
+		if err := preHandleMetadata(metadata); err != nil {
+			return
+		}
 		metadata = metadata.Pure()
 		if metadata.Host != "" {
 			// TODO: ResolveUDP may take a long time to block the Process loop
@@ -219,4 +222,49 @@ func closeAllLocalCoon(lAddr string) {
 
 func handleSocket(inbound, outbound net.Conn) {
 	N.Relay(inbound, outbound)
+}
+
+// The outer sender owns pins even when a multi-packet sniffer wraps the queue.
+type pinnedSender struct {
+	C.PacketSender
+	mu     sync.Mutex
+	pins   map[netip.Addr]func()
+	closed bool
+}
+
+func (s *pinnedSender) retain(ip netip.Addr) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if _, ok := s.pins[ip]; ok {
+		return resolver.IsFakeIP(ip)
+	}
+	release, ok := resolver.PinFakeIP(ip)
+	if !ok {
+		return false
+	}
+	if release != nil {
+		if s.pins == nil {
+			s.pins = make(map[netip.Addr]func())
+		}
+		s.pins[ip] = release
+	}
+	return true
+}
+func (s *pinnedSender) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	pins := s.pins
+	s.pins = nil
+	s.mu.Unlock()
+	s.PacketSender.Close()
+	for _, release := range pins {
+		release()
+	}
 }
