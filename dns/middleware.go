@@ -162,7 +162,12 @@ func withFakeIP(skipper *fakeip.Skipper, fakePool *fakeip.Pool, fakePool6 *fakei
 				if fakePool == nil {
 					return handleMsgWithEmptyAnswer(r), nil
 				}
-				ip := fakePool.Lookup(host)
+				ip, err := fakePool.LookupTTL(host, time.Duration(fakeIPTTL)*time.Second)
+				if err != nil {
+					msg := new(D.Msg)
+					msg.SetRcode(r, D.RcodeServerFailure)
+					return msg, nil
+				}
 				rr = &D.A{
 					Hdr: D.RR_Header{Name: q.Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: dnsDefaultTTL},
 					A:   ip.AsSlice(),
@@ -171,7 +176,12 @@ func withFakeIP(skipper *fakeip.Skipper, fakePool *fakeip.Pool, fakePool6 *fakei
 				if fakePool6 == nil {
 					return handleMsgWithEmptyAnswer(r), nil
 				}
-				ip := fakePool6.Lookup(host)
+				ip, err := fakePool6.LookupTTL(host, time.Duration(fakeIPTTL)*time.Second)
+				if err != nil {
+					msg := new(D.Msg)
+					msg.SetRcode(r, D.RcodeServerFailure)
+					return msg, nil
+				}
 				rr = &D.AAAA{
 					Hdr:  D.RR_Header{Name: q.Name, Rrtype: D.TypeAAAA, Class: D.ClassINET, Ttl: dnsDefaultTTL},
 					AAAA: ip.AsSlice(),

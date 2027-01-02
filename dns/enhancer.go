@@ -89,19 +89,22 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
 	return false
 }
 
+func (h *ResolverEnhancer) poolFor(ip netip.Addr) *fakeip.Pool {
+	if ip.Is4() {
+		return h.fakeIPPool
+	}
+	return h.fakeIPPool6
+}
+func (h *ResolverEnhancer) Acquire(ip netip.Addr) (func(), bool) {
+	if pool := h.poolFor(ip); pool != nil {
+		return pool.Acquire(ip)
+	}
+	return nil, false
+}
 func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
-	if pool := h.fakeIPPool; pool != nil {
-		if host, existed := pool.LookBack(ip); existed {
-			return host, true
-		}
+	if h.IsFakeIP(ip) {
+		return h.poolFor(ip).LookBack(ip)
 	}
-
-	if pool6 := h.fakeIPPool6; pool6 != nil {
-		if host, existed := pool6.LookBack(ip); existed {
-			return host, true
-		}
-	}
-
 	if mapping := h.mapping; mapping != nil {
 		if host, existed := h.mapping.Get(ip); existed {
 			return host, true

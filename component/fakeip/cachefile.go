@@ -7,7 +7,9 @@ import (
 )
 
 type cachefileStore struct {
-	cache *cachefile.FakeIpStore
+	cache  *cachefile.FakeIpStore
+	prefix netip.Prefix
+	fault  func() error
 }
 
 // GetByHost implements store.GetByHost
@@ -52,8 +54,8 @@ func (c *cachefileStore) FlushFakeIP() error {
 
 func newCachefileStore(cache *cachefile.CacheFile, prefix netip.Prefix) *cachefileStore {
 	if prefix.Addr().Is6() {
-		return &cachefileStore{cache.FakeIpStore6()}
+		return &cachefileStore{cache: cache.FakeIpStore6(), prefix: prefix.Masked()}
 	} else {
-		return &cachefileStore{cache.FakeIpStore()}
+		return &cachefileStore{cache: cache.FakeIpStore(), prefix: prefix.Masked()}
 	}
 }
