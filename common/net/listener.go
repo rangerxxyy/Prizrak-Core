@@ -11,6 +11,7 @@ type handleContextListener struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	conns    chan net.Conn
+	done     chan struct{}
 	err      error
 	once     sync.Once
 	handle   func(context.Context, net.Conn) (net.Conn, error)
@@ -23,7 +24,7 @@ func (l *handleContextListener) init() {
 			c, err := l.Listener.Accept()
 			if err != nil {
 				l.err = err
-				close(l.conns)
+				close(l.done)
 				return
 			}
 			go func() {
@@ -36,7 +37,13 @@ func (l *handleContextListener) init() {
 					}
 				}()
 				if conn, err := l.handle(l.ctx, c); err == nil {
-					l.conns <- conn
+					select {
+					case l.conns <- conn:
+					case <-l.ctx.Done():
+						_ = conn.Close()
+					case <-l.done:
+						_ = conn.Close()
+					}
 				} else {
 					// handle failed, close the underlying connection.
 					_ = c.Close()
@@ -48,36 +55,21 @@ func (l *handleContextListener) init() {
 
 func (l *handleContextListener) Accept() (net.Conn, error) {
 	l.once.Do(l.init)
-	if c, ok := <-l.conns; ok {
+	select {
+	case c := <-l.conns:
 		return c, nil
+	case <-l.done:
+		return nil, l.err
+	case <-l.ctx.Done():
+		return nil, net.ErrClosed
 	}
-	return nil, l.err
 }
 
 func (l *handleContextListener) Close() error {
 	l.cancel()
-	l.once.Do(func() { // l.init has not been called yet, so close related resources directly.
-		l.err = net.ErrClosed
-		close(l.conns)
-	})
-	defer func() {
-		// at here, listener has been closed, so we should close all connections in the channel
-		for c := range l.conns {
-			go func(c net.Conn) {
-				defer func() {
-					if r := recover(); r != nil {
-						if l.panicLog != nil {
-							l.panicLog(r)
-						}
-					}
-				}()
-				_ = c.Close()
-			}(c)
-		}
-	}()
+	l.once.Do(func() { l.err = net.ErrClosed; close(l.done) })
 	return l.Listener.Close()
 }
-
 func NewHandleContextListener(ctx context.Context, l net.Listener, handle func(context.Context, net.Conn) (net.Conn, error), panicLog func(any)) net.Listener {
 	ctx, cancel := context.WithCancel(ctx)
 	return &handleContextListener{
@@ -85,6 +77,7 @@ func NewHandleContextListener(ctx context.Context, l net.Listener, handle func(c
 		ctx:      ctx,
 		cancel:   cancel,
 		conns:    make(chan net.Conn),
+		done:     make(chan struct{}),
 		handle:   handle,
 		panicLog: panicLog,
 	}
