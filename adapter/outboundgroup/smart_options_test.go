@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/component/smart"
+	C "github.com/metacubex/mihomo/constant"
 )
 
 func TestSmartDialBatchBoundsWithCustomParams(t *testing.T) {
@@ -28,10 +29,14 @@ func TestSmartDialBatchBoundsWithCustomParams(t *testing.T) {
 	}
 }
 
+type optionTestFallback struct{ C.Proxy }
+
+func (optionTestFallback) Name() string { return "DIRECT" }
+
 func TestSmartOptionDefaultsClampingAndMarshalJSON(t *testing.T) {
 	s := &Smart{
 		GroupBase: NewGroupBase(GroupBaseOption{
-			Name: "SMART-TEST",
+			Name: "SMART-TEST", EmptyFallback: optionTestFallback{},
 		}),
 		maxRetries:          maxRetries,
 		parallelDials:       parallelDials,
@@ -71,7 +76,7 @@ func TestSmartOptionDefaultsClampingAndMarshalJSON(t *testing.T) {
 func TestSmartSelectedConcurrentAccess(t *testing.T) {
 	s := &Smart{
 		GroupBase: NewGroupBase(GroupBaseOption{
-			Name: "SMART-RACE",
+			Name: "SMART-RACE", EmptyFallback: optionTestFallback{},
 		}),
 	}
 
