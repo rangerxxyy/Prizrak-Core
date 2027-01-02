@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/metacubex/mihomo/common/arc"
+	"github.com/metacubex/mihomo/common/hydrogen"
 	"github.com/metacubex/mihomo/common/lru"
 	"github.com/metacubex/mihomo/common/singleflight"
 	"github.com/metacubex/mihomo/component/resolver"
@@ -490,9 +492,11 @@ func (config Config) newCache() dnsCache {
 	if config.CacheMaxSize == 0 {
 		config.CacheMaxSize = 4096
 	}
-	switch config.CacheAlgorithm {
+	switch strings.ToLower(config.CacheAlgorithm) {
 	case "arc":
 		return arc.New(arc.WithSize[string, *D.Msg](config.CacheMaxSize))
+	case "hydrogen":
+		return hydrogen.New(hydrogen.WithSize[string, *D.Msg](config.CacheMaxSize), hydrogen.WithStale[string, *D.Msg](true))
 	default:
 		return lru.New(lru.WithSize[string, *D.Msg](config.CacheMaxSize), lru.WithStale[string, *D.Msg](true))
 	}
